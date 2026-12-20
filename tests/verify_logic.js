@@ -14,11 +14,13 @@
  *   3. Watchdog timeout triggering SAFE_STOP between 500-550 ms
  *   4. FAULT_LATCHED persisting after the fault clears until explicit reset
  * Plus: regen charging, thermal model, hysteresis (no state chatter),
- * pure-pursuit tracking, and yield-zone obstacle stopping/restart.
+ * pure-pursuit tracking, yield-zone obstacle stopping/restart, and the
+ * safety-integrity audit regressions (frame-delta clamping, invalid
+ * telemetry fail-safe, SoC/voltage bounds, fault+watchdog contention).
  */
 
 import { BatteryModel } from '../js/battery_model.js';
-import { VcuBmsStateMachine, BMS_STATES } from '../js/vcu_bms_sm.js';
+import { VcuBmsStateMachine, BMS_STATES, clampFrameDt, MAX_FRAME_DT_S } from '../js/vcu_bms_sm.js';
 import { PurePursuitController } from '../js/controller.js';
 
 const DT = 0.02;
@@ -242,6 +244,92 @@ section('5. Pure-pursuit tracking and yield-zone obstacle behaviour');
   ctrl = controller.step(ego2, ego2.speed, []);
   check('command recovers when obstacle clears', ctrl.cmdVelRaw > 2.5 && !ctrl.yieldActive,
     `cmd_vel_raw ${ctrl.cmdVelRaw.toFixed(2)} m/s`);
+}
+
+/* ------------------------------------------------------------------ */
+section('7. Safety integrity: frame clamp, invalid telemetry, contention');
+{
+  // Accumulator spiral guard: background-tab deltas clamp to the cap,
+  // clock skew / non-finite deltas collapse to zero, normal frames pass.
+  check('frame dt clamped after tab-switch pause',
+    clampFrameDt(5.0) === MAX_FRAME_DT_S, `5 s -> ${clampFrameDt(5.0)} s`);
+  check('negative frame dt (clock skew) collapses to zero',
+    clampFrameDt(-0.5) === 0);
+  check('non-finite frame dt collapses to zero',
+    clampFrameDt(NaN) === 0 && clampFrameDt(Infinity) === 0);
+  check('normal 60 FPS frame dt passes through',
+    Math.abs(clampFrameDt(1 / 60) - 1 / 60) < 1e-12);
+
+  // Invalid telemetry must fail safe, never fall through to NOMINAL
+  // (NaN comparisons are all false, the classic silent-pass bug).
+  const smNaN = new VcuBmsStateMachine();
+  const outNaN = smNaN.step({ simTime: 0, cmdVelRaw: 4, vTerm: NaN,
+    currentA: 5, tempC: 30, commandAgeS: 0 });
+  check('NaN pack voltage forces SAFE_STOP with zero command',
+    outNaN.state === BMS_STATES.SAFE_STOP && outNaN.cmdVelSafe === 0,
+    outNaN.reason);
+  const outNaNCmd = new VcuBmsStateMachine().step({ simTime: 0,
+    cmdVelRaw: NaN, vTerm: 25, currentA: 5, tempC: 30, commandAgeS: 0 });
+  check('NaN speed command forces SAFE_STOP, no NaN propagation',
+    outNaNCmd.state === BMS_STATES.SAFE_STOP &&
+    Number.isFinite(outNaNCmd.cmdVelSafe) && outNaNCmd.cmdVelSafe === 0);
+  const outInf = new VcuBmsStateMachine().step({ simTime: 0, cmdVelRaw: 4,
+    vTerm: Infinity, currentA: 5, tempC: 30, commandAgeS: 0 });
+  check('infinite telemetry forces SAFE_STOP',
+    outInf.state === BMS_STATES.SAFE_STOP && outInf.cmdVelSafe === 0);
+
+  // Battery bounds: SoC hard-clamped both ends, NaN-safe reset, and a
+  // corrupt mega-current cannot produce impossible voltage spikes.
+  const battBounds = new BatteryModel({}, { soc: NaN, tempC: NaN });
+  check('NaN initial SoC/temp reset to finite defaults',
+    Number.isFinite(battBounds.soc) && Number.isFinite(battBounds.tempC));
+  battBounds.reset({ soc: 0.001, tempC: 31 });
+  let snapB;
+  for (let i = 0; i < 500; i++) snapB = battBounds.step(15, DT);
+  check('SoC never goes negative under sustained discharge',
+    snapB.soc >= 0, `SoC ${(snapB.soc * 100).toFixed(3)} %`);
+  battBounds.reset({ soc: 0.999, tempC: 31 });
+  for (let i = 0; i < 500; i++) snapB = battBounds.step(-8, DT);
+  check('SoC never exceeds 100 % under sustained regen',
+    snapB.soc <= 1, `SoC ${(snapB.soc * 100).toFixed(3)} %`);
+  snapB = battBounds.step(10000, DT);
+  check('corrupt 10 kA command clamped, V_term stays physical',
+    snapB.vTerm >= 0 && snapB.vTerm <= 32 && snapB.currentA <= 80,
+    `V_term ${snapB.vTerm.toFixed(2)} V at clamped ${snapB.currentA} A`);
+
+  // Controller: corrupt pose commands zero; yield never commands reverse.
+  const ctrlGuard = new PurePursuitController(
+    [{ x: 0, y: 0 }, { x: 50, y: 0 }, { x: 50, y: 30 }, { x: 0, y: 30 }]);
+  const badPose = ctrlGuard.step({ x: NaN, y: 0, heading: 0 }, 3, []);
+  check('NaN pose estimate commands zero speed',
+    badPose.cmdVelRaw === 0, badPose.reason);
+  const blocked = ctrlGuard.step({ x: 20, y: 0, heading: 0 }, 4,
+    [{ x: 23, y: 0, radius: 1.6 }]);
+  check('yield logic never commands reverse into a blocking vehicle',
+    blocked.cmdVelRaw >= 0 && blocked.cmdVelRaw < 0.5,
+    `cmd_vel_raw ${blocked.cmdVelRaw.toFixed(2)} m/s`);
+
+  // Simultaneous fault + watchdog: latch has precedence, both force zero
+  // torque, watchdog recovery alone cannot clear the latch, and explicit
+  // reset is refused while the raw fault input is still active.
+  const smBoth = new VcuBmsStateMachine();
+  let outBoth = smBoth.step({ simTime: 10, cmdVelRaw: 4, vTerm: 25,
+    currentA: 5, tempC: 30, commandAgeS: 0.6, cellFault: true });
+  check('fault + watchdog contention: FAULT_LATCHED wins, zero command',
+    outBoth.state === BMS_STATES.FAULT_LATCHED && outBoth.cmdVelSafe === 0 &&
+    outBoth.watchdogTripped === true);
+  check('latch reset refused while raw fault input active',
+    smBoth.resetFaultLatch() === false && smBoth.faultLatched === true);
+  outBoth = smBoth.step({ simTime: 10.02, cmdVelRaw: 4, vTerm: 25,
+    currentA: 5, tempC: 30, commandAgeS: 0, cellFault: false });
+  check('watchdog recovery does not clear the fault latch',
+    outBoth.state === BMS_STATES.FAULT_LATCHED && outBoth.cmdVelSafe === 0);
+  check('explicit reset clears latch once raw input is clear',
+    smBoth.resetFaultLatch() === true);
+  outBoth = smBoth.step({ simTime: 10.04, cmdVelRaw: 4, vTerm: 25,
+    currentA: 5, tempC: 30, commandAgeS: 0, cellFault: false });
+  check('full authority restored only after explicit latch reset',
+    outBoth.state === BMS_STATES.NOMINAL && outBoth.cmdVelSafe === 4);
 }
 
 /* ------------------------------------------------------------------ */

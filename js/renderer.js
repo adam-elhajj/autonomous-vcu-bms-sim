@@ -20,16 +20,16 @@
  */
 
 const STATE_COLORS = {
-  NOMINAL: '#2ee66b',
-  VOLTAGE_DERATE: '#ffd23e',
-  CURRENT_LIMIT: '#ff9f2e',
-  THERMAL_DERATE: '#ff7a3e',
-  SAFE_STOP: '#ff4545',
-  FAULT_LATCHED: '#ff2e88',
+  NOMINAL: '#3fb68b',
+  VOLTAGE_DERATE: '#d9c24a',
+  CURRENT_LIMIT: '#e08a3c',
+  THERMAL_DERATE: '#d96c47',
+  SAFE_STOP: '#e5484d',
+  FAULT_LATCHED: '#c93a5e',
 };
 
 export function stateColor(state) {
-  return STATE_COLORS[state] ?? '#9fb4c7';
+  return STATE_COLORS[state] ?? '#9aa4ad';
 }
 
 /** Deterministic pseudo-random generator so the fallback map is stable. */
@@ -139,8 +139,56 @@ export class MapRenderer {
     this.drawVehicle(scene.ego.x, scene.ego.y, scene.ego.heading, '#22c55e', '#0d5c2a', 'EGO');
     this.drawHeadingVector(scene.ego);
     this.drawLegend(scene);
+    this.drawGridTicks();
+    this.drawScaleBar();
     if (scene.demoMode) this.drawDemoClock(scene);
     if (scene.callout) this.drawCallout(scene.callout);
+  }
+
+  /** Coordinate grid ticks every 20 m along the viewport edges. */
+  drawGridTicks() {
+    const ctx = this.ctx;
+    const t = this.transform;
+    ctx.save();
+    ctx.strokeStyle = 'rgba(230,233,236,0.35)';
+    ctx.fillStyle = 'rgba(230,233,236,0.65)';
+    ctx.font = '10px ui-monospace, monospace';
+    ctx.lineWidth = 1;
+    for (let x = 0; x <= this.world.widthM; x += 20) {
+      const p = this.worldToScreen(x, 0);
+      ctx.beginPath(); ctx.moveTo(p.x, t.h - 14); ctx.lineTo(p.x, t.h - 8); ctx.stroke();
+      ctx.textAlign = 'center';
+      ctx.fillText(`${x}`, p.x, t.h - 18);
+    }
+    for (let y = 0; y <= this.world.heightM; y += 20) {
+      const p = this.worldToScreen(0, y);
+      ctx.beginPath(); ctx.moveTo(8, p.y); ctx.lineTo(14, p.y); ctx.stroke();
+      ctx.textAlign = 'left';
+      ctx.fillText(`${y}`, 16, p.y + 3);
+    }
+    ctx.restore();
+  }
+
+  /** 20 m scale bar, bottom-right, labelled in world metres. */
+  drawScaleBar() {
+    const ctx = this.ctx;
+    const t = this.transform;
+    const lenPx = 20 * t.scale;
+    const x1 = t.w - 16 - lenPx;
+    const y = t.h - 16;
+    ctx.save();
+    ctx.strokeStyle = 'rgba(230,233,236,0.8)';
+    ctx.fillStyle = 'rgba(230,233,236,0.85)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(x1, y); ctx.lineTo(x1 + lenPx, y);
+    ctx.moveTo(x1, y - 4); ctx.lineTo(x1, y + 4);
+    ctx.moveTo(x1 + lenPx, y - 4); ctx.lineTo(x1 + lenPx, y + 4);
+    ctx.stroke();
+    ctx.font = '10px ui-monospace, monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText('20 m', x1 + lenPx / 2, y - 7);
+    ctx.restore();
   }
 
   /** Compact recording clock, top-right: "1x  00:14". */
@@ -310,7 +358,7 @@ export class MapRenderer {
   drawEditorPoints(scene) {
     const ctx = this.ctx;
     const sets = [
-      { pts: scene.egoPath, color: '#2ee66b', active: scene.editor.target === 'ego' },
+      { pts: scene.egoPath, color: '#3fb68b', active: scene.editor.target === 'ego' },
       ...scene.obstacles.map((ob, i) => ({
         pts: ob.pathPoints, color: '#ff6b6b',
         active: scene.editor.target === `obstacle${i}`,
@@ -362,7 +410,7 @@ export class MapRenderer {
       else ctx.lineTo(s.x, s.y);
     });
     ctx.strokeStyle = 'rgba(120,230,255,0.95)';
-    ctx.lineWidth = 2.4;
+    ctx.lineWidth = 1.8;
     ctx.setLineDash([3, 5]);
     ctx.stroke();
     ctx.setLineDash([]);
@@ -378,7 +426,7 @@ export class MapRenderer {
     const a = this.worldToScreen(ego.x, ego.y);
     const b = this.worldToScreen(tip.x, tip.y);
     ctx.strokeStyle = '#aef3c1';
-    ctx.lineWidth = 2.2;
+    ctx.lineWidth = 1.6;
     ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
     const ang = Math.atan2(b.y - a.y, b.x - a.x);
     ctx.fillStyle = '#aef3c1';
@@ -448,13 +496,13 @@ export class MapRenderer {
           ['#22c55e', 'Ego'],
           ['#e33b3b', 'Obstacle'],
           ['#78e6ff', 'Planned Path'],
-          [scene.yieldActive ? '#ff4545' : '#50c8ff', 'Yield Zone'],
+          [scene.yieldActive ? '#e5484d' : '#6cb2d6', 'Yield Zone'],
         ]
       : [
           ['#22c55e', 'Ego EV'],
           ['#e33b3b', 'Obstacle vehicle'],
           ['#78e6ff', 'Predicted trajectory'],
-          [scene.yieldActive ? '#ff4545' : '#50c8ff',
+          [scene.yieldActive ? '#e5484d' : '#6cb2d6',
             scene.yieldActive ? 'Yield zone: OBSTACLE' : 'Sensor yield zone'],
         ];
     ctx.font = '11px system-ui, sans-serif';
@@ -550,7 +598,7 @@ export function drawOscilloscope(canvas, history, cfg) {
     const y = yToPx(v);
     ctx.strokeStyle = i === 0 ? 'rgba(255,255,255,0.28)' : 'rgba(255,255,255,0.09)';
     ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(padL + plotW, y); ctx.stroke();
-    ctx.fillStyle = '#8fa9bf';
+    ctx.fillStyle = '#9aa4ad';
     ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
     ctx.fillText(v.toFixed(cfg.decimals ?? 1), padL - 5, y);
   }

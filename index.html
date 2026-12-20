@@ -27,7 +27,7 @@
   <!-- ======================= LEFT: live map simulation ======================= -->
   <section class="panel map-panel" id="mapPanel">
     <div class="panel-head">
-      <h2>Live top-down simulation</h2>
+      <h2>Viewport &mdash; top-down, world frame (m)</h2>
       <span id="mapHint" class="hint">Built-in aerial loop &middot; drop a satellite <code>map.png</code> here to replace it</span>
     </div>
     <div class="canvas-wrap">
@@ -37,6 +37,7 @@
     <div class="controls" role="group" aria-label="Simulation controls">
       <button id="btnPlayPause" class="btn primary" type="button">Pause</button>
       <button id="btnReset" class="btn" type="button">Reset</button>
+      <button id="btnStepTick" class="btn" type="button" title="Advance one 50 Hz tick while paused">Step 20 ms</button>
       <label class="btn file-btn">Upload map.png
         <input id="mapUpload" type="file" accept="image/*" hidden>
       </label>

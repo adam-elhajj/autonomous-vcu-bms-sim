@@ -1,30 +1,34 @@
 # autonomous-vcu-bms-sim
 
-A real-time, browser-based autonomous EV simulation that couples three
-systems usually validated separately:
+A browser-based HIL-style bench that couples pure-pursuit path tracking, a
+1st-order Thevenin battery model, and a deterministic 50 Hz VCU/BMS safety
+state machine, so control, pack limits, and fault behaviour can be
+exercised together instead of validated in isolation.
 
-1. **Pure-pursuit path tracking** with yield-zone obstacle avoidance,
-2. a **1st-order Thevenin equivalent-circuit battery model** (OCV(SoC),
-   R0, RC polarisation, Coulomb counting, regen, lumped thermal model), and
-3. a **deterministic 50 Hz VCU/BMS safety state machine** with hysteresis,
-   derating, a 500 ms command watchdog, and explicit fault latching.
+**Live simulation:** https://adam-elhajj.github.io/autonomous-vcu-bms-sim/
+**Source:** https://github.com/adam-elhajj/autonomous-vcu-bms-sim
 
-Physics, control and the state machine run on a **fixed timestep
-(dt = 0.02 s)**; rendering runs on `requestAnimationFrame` at **60 FPS**.
-Zero backend, zero CDN dependencies, pure HTML/CSS/ES modules — it runs
-offline and deploys to GitHub Pages as-is.
+<!-- Demo clip slot: record per the Visual Proof Pack below, save as
+     assets/demo.gif, then uncomment the next line.
+![Yield, watchdog trip, and fault latch in Demo Mode](assets/demo.gif)
+-->
+
+Physics, control, and the state machine run on a fixed timestep
+(dt = 0.02 s, 50 Hz) driven by a clamped accumulator; rendering runs on
+`requestAnimationFrame`. Zero backend, zero CDN, pure HTML/CSS/ES
+modules: it runs offline and deploys to GitHub Pages as-is.
 
 > Simulation for education and portfolio demonstration. Not for control
 > of a real vehicle.
 
-## Live demo
+## Quick start
 
-**Live simulation:** https://adam-elhajj.github.io/autonomous-vcu-bms-sim/
-
-<!-- Demo clip placeholder: record a clip (steps below), save it as
-     docs/demo.gif, then uncomment the next line.
-![Live simulation demo](docs/demo.gif)
--->
+```bash
+git clone https://github.com/adam-elhajj/autonomous-vcu-bms-sim.git
+cd autonomous-vcu-bms-sim
+python3 -m http.server 8000        # open http://localhost:8000
+node tests/verify_logic.js         # 54 checks, exit 0 = pass
+```
 
 ## What you see
 
@@ -157,6 +161,9 @@ signal sits on a threshold.
 | REQ-10 | Custom satellite map upload + waypoint editor + scenario export | `index.html`, `js/app.js`, `js/renderer.js` | Manual demo |
 | REQ-11 | Live oscilloscope telemetry + CSV/JSON export | `js/renderer.js`, `js/app.js` | Manual demo |
 | REQ-12 | Zero backend / zero CDN; GitHub Pages deployable | Whole repo | Deploy steps below |
+| REQ-13 | Fail-safe integrity: frame-dt clamp, invalid-telemetry SAFE_STOP, SoC/voltage bounds, no-reverse yield | `js/vcu_bms_sm.js`, `js/battery_model.js`, `js/controller.js` | Test section 7 |
+| REQ-14 | Fault precedence: latch survives scenario/sim resets; fault+watchdog contention resolves to FAULT_LATCHED | `js/app.js`, `js/vcu_bms_sm.js` | Test section 7; Cell Fault scenario |
+| REQ-15 | Root-cause fault log in JSON export + scorecard (trigger, mitigation time, requested vs clamped, release condition) | `js/app.js` | Export JSON after a fault run |
 
 ## Run locally
 
@@ -186,12 +193,16 @@ build step, no dependencies to install.
 node tests/verify_logic.js
 ```
 
-36 checks, exit code 0 on success. Coverage: voltage sag and RC rebound
+54 checks, exit code 0 on success. Coverage: voltage sag and RC rebound
 under load bursts, regen charging, thermal rise, current clamping,
 SAFE_STOP override within 50 ms on overload, voltage/thermal derate and
 hysteresis, watchdog trip between 500–550 ms (measured 520 ms),
 FAULT_LATCHED persistence and explicit reset, full-loop pure-pursuit
-tracking, and yield-zone stopping/restart.
+tracking, yield-zone stopping/restart, and the safety-integrity audit
+regressions: frame-delta clamping after tab-switch pauses, NaN/Infinity
+telemetry forcing SAFE_STOP, SoC and terminal-voltage bounds under
+corrupt commands, no-reverse yield, and simultaneous fault + watchdog
+contention.
 
 ## Use your own satellite map and trace waypoints
 
@@ -256,14 +267,14 @@ dresses the same verified behaviour in a real map and clean recordings.
 3. Convert to a README-friendly GIF (aim under ~10 MB, 960 px wide):
 
    ```bash
-   ffmpeg -i demo.mp4 -vf "fps=15,scale=960:-1:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse" docs/demo.gif
+   ffmpeg -i demo.mp4 -vf "fps=15,scale=960:-1:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse" assets/demo.gif
    ```
 
 4. Reference it near the top of this README:
-   `![Live simulation demo](docs/demo.gif)`
+   `![Live simulation demo](assets/demo.gif)`
 
    (GIFs are git-ignored by default in this repo; force-add the one you
-   want to publish with `git add -f docs/demo.gif`, or host the clip in
+   want to publish with `git add -f assets/demo.gif`, or host the clip in
    a GitHub release and link it.)
 
 ## Push to GitHub and deploy to GitHub Pages
@@ -299,7 +310,7 @@ Then enable Pages:
 ```text
 autonomous-vcu-bms-sim/
 ├── index.html                  # app entry point (GitHub Pages root)
-├── styles.css                  # dark HIL-console theme, 65/35 split layout
+├── styles.css                  # slate-charcoal HIL bench theme, 65/35 split
 ├── js/
 │   ├── battery_model.js        # Thevenin ECM + Coulomb counting + thermal
 │   ├── vcu_bms_sm.js           # 50 Hz VCU/BMS safety state machine
@@ -307,27 +318,83 @@ autonomous-vcu-bms-sim/
 │   ├── renderer.js             # Canvas map renderer + oscilloscopes
 │   └── app.js                  # fixed-step loop, scenarios, assertions, UI
 ├── data/
-│   └── default_scenario.json   # aerial loop + obstacle paths
+│   ├── default_scenario.json   # aerial loop + obstacle paths
+│   └── uwindsor_loop.json      # campus map.png tracing template
+├── assets/                     # demo.mp4 / demo.gif / stills (Visual Proof Pack)
 ├── tests/
-│   └── verify_logic.js         # Node regression tests (36 checks)
+│   └── verify_logic.js         # Node regression tests (54 checks)
 ├── package.json                # type: module; npm test / npm start
 ├── LICENSE                     # MIT
 └── .gitignore
 ```
 
-## Design notes and limitations
+## Limitations & model assumptions
 
-- The pack is a small 24 V-class rover/EV pack (20 Ah, 15 A continuous
-  limit, 19.2 V cutoff) — parameters live in `DEFAULT_BATTERY_PARAMS`
-  and `DEFAULT_SM_CONFIG` and are easy to retune for another vehicle.
-- Obstacle vehicles follow fixed paths at constant speed; perception is
-  represented by the yield corridor, not a sensor model.
-- The current estimate is a longitudinal point-mass model; there is no
-  motor/inverter efficiency map or tyre model.
-- In the Incline scenario the vehicle stays in `SAFE_STOP` while the
-  grade + aux load demand exceeds the severe-overload threshold; lower
-  the Grade or Aux sliders and it recovers after the cooldown — that is
-  the intended safety behaviour, and a good thing to demo live.
+- **2D planar kinematics, not 6-DOF.** Bicycle-model heading + point-mass
+  longitudinal dynamics; no suspension, load transfer, tyre slip curves,
+  or motor/inverter efficiency map. Steering is slew-limited and
+  speed-bounded, but it is a control bench, not a vehicle-dynamics model.
+- **Lumped thermal node.** One pack temperature from I²R heating and
+  Newtonian cooling; no cell-to-cell gradient, coolant loop, or
+  temperature-dependent resistance.
+- **ECM, not electrochemistry.** 1st-order Thevenin (OCV table, R0, one
+  RC pair) with Coulomb counting; no diffusion states, hysteresis in
+  OCV, ageing, or cell imbalance. Parameters are a 24 V-class 20 Ah pack
+  (`DEFAULT_BATTERY_PARAMS`, `DEFAULT_SM_CONFIG`) and are retunable.
+- **Browser timing is not an RTOS.** The 50 Hz loop is deterministic in
+  simulated time (fixed dt, clamped frame accumulator), but wall-clock
+  jitter from `requestAnimationFrame`, GC, and tab throttling is real;
+  a production VCU would run this on a fixed-priority scheduler with a
+  hardware watchdog.
+- **Perception is a corridor, not a sensor.** Obstacles follow fixed
+  paths; the yield zone is a geometric conflict check, with no detection
+  latency, occlusion, or tracking uncertainty.
+- **Template geometry is uncalibrated until scaled.** The UWindsor loop
+  and built-in aerial are illustrative; only after `map.png` is dropped
+  in and world W/H are set from a scale bar do traced waypoints carry
+  surveyed distances.
+- In the Incline scenario the vehicle stays in `SAFE_STOP` while grade +
+  aux demand exceeds the severe-overload threshold; lower the Grade or
+  Aux sliders and it recovers after the cooldown. That is the intended
+  safety behaviour.
+
+## Reproducibility / verification
+
+```bash
+node tests/verify_logic.js     # expect: 54 passed, 0 failed, exit 0
+python3 -m http.server 8000    # then open http://localhost:8000
+```
+
+- **Headless logic checks** (the 54 Node tests) import the exact ES
+  modules shipped to GitHub Pages and cover the battery ECM, state
+  machine, controller, and safety-integrity regressions deterministically.
+- **Scripted scenario assertions** run live in the browser scorecard
+  (Urban, Incline, Watchdog, Cell Fault) and were also driven headlessly
+  through the real `js/app.js` during development: all four PASS.
+- **Browser visual verification is separate and manual**: layout at
+  1440/1280 px, Demo Mode framing, and the demo recording still require a
+  human pass in a real browser; headless checks do not prove pixels.
+
+## Interview walkthrough
+
+- **Thevenin sag:** under a 12 A burst, `V_term` drops by I·R0 instantly,
+  then keeps sagging as the RC branch polarises (tau = R1·C1 = 40 s);
+  on load removal you see the ohmic rebound first, then the slow RC
+  recovery toward OCV. That two-timescale signature is why a single
+  resistor model under-predicts undervoltage trips.
+- **500 ms watchdog:** commands carry a heartbeat age; past 500 ms the
+  machine forces `SAFE_STOP` and zero torque in the same tick (detected
+  at 520 ms on the 50 Hz grid). Frame deltas are clamped before the
+  accumulator, so a backgrounded tab cannot fast-forward past the trip.
+- **Fault latching:** a cell fault latches above every other state,
+  survives scenario and simulation resets, and only an explicit operator
+  reset with the raw input clear releases it; reset is refused while the
+  fault is live, and watchdog recovery alone never clears it.
+- **Pure-pursuit limits:** lookahead grows with speed and steering is
+  bound- and slew-limited, with curve speed capped by lateral
+  acceleration; the yield corridor can only slow to a stop, never
+  reverse. The honest limits: no tyre model, no perception latency, and
+  tracking degrades if waypoint spacing fights the lookahead.
 
 ## License
 

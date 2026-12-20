@@ -50,6 +50,7 @@ export const DEFAULT_BATTERY_PARAMS = Object.freeze({
 });
 
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+const finiteOr = (v, fallback) => (Number.isFinite(v) ? v : fallback);
 
 export class BatteryModel {
   /**
@@ -62,8 +63,8 @@ export class BatteryModel {
   }
 
   reset({ soc = 0.82, tempC = 31 } = {}) {
-    this.soc = clamp(soc, 0, 1);
-    this.tempC = tempC;
+    this.soc = clamp(finiteOr(soc, 0.82), 0, 1);
+    this.tempC = clamp(finiteOr(tempC, 31), -40, 120);
     this.v1 = 0;              // RC polarisation voltage [V]
     this.currentA = 0;        // last applied current, + = discharge [A]
     this.vTerm = this.ocv(this.soc);
@@ -74,7 +75,7 @@ export class BatteryModel {
   /** Piecewise-linear OCV(SoC) interpolation over the lookup table. */
   ocv(soc = this.soc) {
     const table = this.params.ocvTable;
-    const s = clamp(soc, 0, 1);
+    const s = clamp(finiteOr(soc, 0), 0, 1);
     if (s <= table[0][0]) return table[0][1];
     for (let i = 1; i < table.length; i++) {
       const [s1, v1] = table[i];
@@ -98,6 +99,10 @@ export class BatteryModel {
       throw new RangeError(`BatteryModel.step: bad input I=${currentA} dt=${dt}`);
     }
     const p = this.params;
+    // Bound the applied current to a physically sane pack envelope so a
+    // corrupt upstream command cannot produce impossible terminal-voltage
+    // spikes (the BMS ceiling is far tighter in normal operation).
+    currentA = clamp(currentA, -40, 80);
 
     // Coulomb counting. Regen (I < 0) charges the pack; SoC is hard-clamped
     // to [0, 1] so a long descent cannot overcharge past 100 %.
@@ -110,14 +115,14 @@ export class BatteryModel {
 
     // Terminal voltage: OCV minus ohmic drop minus polarisation drop.
     const ocv = this.ocv(this.soc);
-    this.vTerm = ocv - currentA * p.r0Ohm - this.v1;
+    this.vTerm = clamp(ocv - currentA * p.r0Ohm - this.v1, 0, 32);
     this.currentA = currentA;
     this.energyWhDischarged += (this.vTerm * currentA * dt) / 3600;
 
     // Lumped thermal model: I^2R heating in R0+R1, Newtonian cooling.
     const heatingW = currentA * currentA * (p.r0Ohm + p.r1Ohm);
     const coolingW = p.coolingWPerK * (this.tempC - p.ambientC);
-    this.tempC += ((heatingW - coolingW) / p.thermalMassJK) * dt;
+    this.tempC = clamp(this.tempC + ((heatingW - coolingW) / p.thermalMassJK) * dt, -40, 150);
 
     return this.snapshot();
   }

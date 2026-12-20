@@ -30,7 +30,11 @@ export class Path {
   }
 
   setPoints(points) {
-    this.points = points.map((p) => ({ x: p.x, y: p.y }));
+    // Drop non-finite waypoints (e.g. a corrupt editor click / JSON import)
+    // instead of letting NaN arc lengths poison every downstream query.
+    this.points = (points ?? [])
+      .filter((p) => Number.isFinite(p?.x) && Number.isFinite(p?.y))
+      .map((p) => ({ x: p.x, y: p.y }));
     this.segments = [];
     this.length = 0;
     const n = this.points.length;
@@ -100,12 +104,14 @@ export const DEFAULT_CONTROLLER_PARAMS = Object.freeze({
   yieldHorizonM: 16,            // how far ahead to scan for conflicts
   stopGapM: 3.4,                // stop this far before the conflict point
   comfortableDecelMps2: 1.5,    // braking profile used for the yield ramp
+  maxSteerRateRadS: 1.4,        // steering slew limit (anti-oscillation)
 });
 
 export class PurePursuitController {
   constructor(waypoints = [], params = {}) {
     this.params = { ...DEFAULT_CONTROLLER_PARAMS, ...params };
     this.path = new Path(waypoints, { loop: true });
+    this.prevSteeringAngle = 0;
   }
 
   setWaypoints(waypoints) {
@@ -152,8 +158,21 @@ export class PurePursuitController {
    * @param {Array<{x,y,radius?}>} obstacles obstacle vehicle centres
    * @returns control output incl. cmdVelRaw before BMS derating
    */
-  step(pose, speedMps, obstacles = []) {
+  step(pose, speedMps, obstacles = [], dt = 0.02) {
     const p = this.params;
+    const poseValid = Number.isFinite(pose?.x) && Number.isFinite(pose?.y) &&
+      Number.isFinite(pose?.heading) && Number.isFinite(speedMps);
+    if (!poseValid) {
+      // Never command motion from a corrupt pose estimate.
+      return {
+        cmdVelRaw: 0, steeringAngle: 0, curvature: 0, latAccelMps2: 0,
+        trackingErrorM: 0, targetPoint: { x: 0, y: 0 },
+        lookaheadM: 0, yieldActive: false, yieldGapM: Infinity,
+        pathS: 0, reason: 'invalid pose telemetry',
+      };
+    }
+    obstacles = (obstacles ?? []).filter(
+      (o) => Number.isFinite(o?.x) && Number.isFinite(o?.y));
     if (!this.path.valid) {
       return {
         cmdVelRaw: 0, steeringAngle: 0, curvature: 0, latAccelMps2: 0,
@@ -171,7 +190,13 @@ export class PurePursuitController {
     const alpha = wrapAngle(Math.atan2(target.y - pose.y, target.x - pose.x) - pose.heading);
     const curvature = (2 * Math.sin(alpha)) / lookahead;
     const steerBound = this.maxSteeringAngle(speedMps);
-    const steeringAngle = clamp(Math.atan(p.wheelbaseM * curvature), -steerBound, steerBound);
+    const steerTarget = clamp(Math.atan(p.wheelbaseM * curvature), -steerBound, steerBound);
+    // Slew-limit the steering command so sharp waypoint corners cannot
+    // excite tick-to-tick oscillation/overshoot in the bicycle model.
+    const maxDelta = p.maxSteerRateRadS * clamp(Number.isFinite(dt) ? dt : 0.02, 0, 0.1);
+    const steeringAngle = this.prevSteeringAngle +
+      clamp(steerTarget - this.prevSteeringAngle, -maxDelta, maxDelta);
+    this.prevSteeringAngle = steeringAngle;
     const latAccelMps2 = speedMps * speedMps * curvature;
 
     // Speed command: cruise, limited by curve lateral acceleration, then
@@ -198,7 +223,9 @@ export class PurePursuitController {
     }
 
     return {
-      cmdVelRaw: cmd,
+      // Hard no-reverse guarantee: yield logic can only slow to a stop,
+      // never command motion backward into a blocking vehicle.
+      cmdVelRaw: clamp(cmd, 0, p.cruiseSpeedMps),
       steeringAngle,
       curvature,
       latAccelMps2,

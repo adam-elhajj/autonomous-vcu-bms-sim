@@ -22,7 +22,7 @@
  */
 
 import { BatteryModel } from './battery_model.js';
-import { VcuBmsStateMachine, BMS_STATES } from './vcu_bms_sm.js';
+import { VcuBmsStateMachine, BMS_STATES, clampFrameDt } from './vcu_bms_sm.js';
 import { PurePursuitController, PathFollower } from './controller.js';
 import { MapRenderer, drawOscilloscope, stateColor } from './renderer.js';
 
@@ -109,6 +109,7 @@ const S = {
   prevState: BMS_STATES.NOMINAL,
   prevWatchdog: false,
   defaultData: null,
+  faultEvents: [],            // root-cause log for export/scorecard
 };
 
 function freshMetrics() {
@@ -157,7 +158,15 @@ function resetSim(statusMessage) {
     soc: Number($('socSlider').value) / 100,
     tempC: Number($('tempSlider').value),
   });
+  // Fail-safe precedence: a latched cell fault survives scenario changes
+  // and simulation resets. Only the explicit Reset Fault Latch control
+  // (with the raw fault input clear) releases it.
+  const latchHeld = S.sm.faultLatched;
   S.sm.reset();
+  if (latchHeld) {
+    S.sm.setCellFault(true);   // re-latch
+    S.sm.faultInputActive = false; // raw input is not active after reset
+  }
   S.injectedObstacle = null;
   S.lastCommandTime = 0;
   S.dropUntil = -Infinity;
@@ -175,7 +184,11 @@ function resetSim(statusMessage) {
   $('worldWidthInput').value = data.world.widthM;
   $('worldHeightInput').value = data.world.heightM;
   if (S.results[S.scenario] !== 'PASS') S.results[S.scenario] = 'PENDING';
-  if (statusMessage) setStatus(statusMessage);
+  if (statusMessage) {
+    setStatus(latchHeld
+      ? `${statusMessage} Note: FAULT_LATCHED carried over; clear it with Reset Fault Latch.`
+      : statusMessage);
+  }
   updateScorecard();
 }
 
@@ -186,6 +199,28 @@ function setStatus(msg) {
 /** Event callout tag on the map; renderer fades it out after ~2.2 s. */
 function setCallout(text, color) {
   S.callout = { text, color, at: S.t };
+}
+
+/**
+ * Root-cause log entry for the export/scorecard: what triggered, when the
+ * mitigation landed, requested vs clamped output, and what releases it.
+ */
+function logFaultEvent(triggerSource, sm, control, requestedA) {
+  S.faultEvents.push({
+    triggerSource,
+    tTriggerS: Number(S.t.toFixed(3)),
+    stateAfter: sm.state,
+    timeToMitigationMs: 0, // same 50 Hz tick as detection
+    cmdVelRequestedMps: Number(control.cmdVelRaw.toFixed(3)),
+    cmdVelClampedMps: Number(sm.cmdVelSafe.toFixed(3)),
+    currentRequestedA: Number(requestedA.toFixed(2)),
+    currentCeilingA: Number(sm.currentLimitA.toFixed(2)),
+    reason: sm.reason,
+    latchReleaseCondition: sm.state === BMS_STATES.FAULT_LATCHED
+      ? 'explicit Reset Fault Latch with raw cell-fault input clear'
+      : 'condition clears past its hysteresis exit threshold',
+  });
+  if (S.faultEvents.length > 100) S.faultEvents.shift();
 }
 
 /* ============================ plant model ============================ */
@@ -290,16 +325,19 @@ function physicsStep() {
 
   // Event callouts (edge-triggered, auto-fade in the renderer).
   if (control.yieldActive && !S.prevYield) {
-    setCallout(`YIELD ~${Math.round(S.t)}s · obstacle ahead`, '#ffb02e');
+    setCallout(`YIELD ~${Math.round(S.t)}s · obstacle ahead`, '#f0b429');
   }
   if (sm.watchdogTripped && !S.prevWatchdog) {
-    setCallout(`WATCHDOG TRIP ${Math.round(commandAgeS * 1000)}ms`, '#ff4545');
+    setCallout(`WATCHDOG TRIP ${Math.round(commandAgeS * 1000)}ms`, '#f0b429');
+    logFaultEvent('command watchdog timeout', sm, control, requested.totalA);
   }
   if (sm.state === BMS_STATES.FAULT_LATCHED && S.prevState !== BMS_STATES.FAULT_LATCHED) {
-    setCallout('CELL FAULT LATCHED', '#ff2e88');
+    setCallout('CELL FAULT LATCHED', '#e5484d');
+    logFaultEvent('cell fault injection', sm, control, requested.totalA);
   } else if (sm.state === BMS_STATES.SAFE_STOP && S.prevState !== BMS_STATES.SAFE_STOP &&
              !sm.watchdogTripped) {
-    setCallout('SAFE_STOP · overload / limit', '#ff4545');
+    setCallout('SAFE_STOP · overload / limit', '#e5484d');
+    logFaultEvent('safe-stop limit', sm, control, requested.totalA);
   }
   S.prevYield = control.yieldActive;
   S.prevState = sm.state;
@@ -359,7 +397,7 @@ function updateMetrics(control, sm, iReq, iPack, batt) {
   if (m.yieldSeen && S.ego.speed < 0.3 && sm.state !== BMS_STATES.SAFE_STOP &&
       sm.state !== BMS_STATES.FAULT_LATCHED) m.yieldStopped = true;
   if (m.yieldStopped && !control.yieldActive && S.ego.speed > 2) {
-    if (!m.restarted) setCallout('CLEAR · restarting', '#2ee66b');
+    if (!m.restarted) setCallout('CLEAR · restarting', '#3fb68b');
     m.restarted = true;
   }
 
@@ -457,7 +495,14 @@ function updateScorecard() {
     return `<tr class="${key === S.scenario ? 'active' : ''}"><td>${label}</td>` +
       `<td class="result ${r.toLowerCase()}">${r}</td></tr>`;
   }).join('');
-  $('assertionDetails').innerHTML = assertionLines()
+  const lastFault = S.faultEvents[S.faultEvents.length - 1];
+  const faultLine = lastFault
+    ? [['', `Last fault event: ${lastFault.triggerSource} at t=${lastFault.tTriggerS}s -> ` +
+       `${lastFault.stateAfter} in ${lastFault.timeToMitigationMs} ms; cmd ` +
+       `${lastFault.cmdVelRequestedMps} -> ${lastFault.cmdVelClampedMps} m/s; release: ` +
+       `${lastFault.latchReleaseCondition}.`]]
+    : [];
+  $('assertionDetails').innerHTML = [...assertionLines(), ...faultLine]
     .map(([cls, text]) => `<li class="${cls ?? ''}">${cls === 'ok' ? 'PASS' : cls === 'bad' ? 'FAIL' : '....'} ${text}</li>`)
     .join('');
 }
@@ -485,43 +530,43 @@ function drawCharts() {
   drawOscilloscope($('chartSpeed'), h, {
     title: 'Speed', unit: ' m/s', yMin: 0, yMax: 6, windowS, decimals: 1,
     series: [
-      { key: 'cmdRaw', label: 'cmd_vel_raw', color: '#8fa9bf', dashed: true },
-      { key: 'cmdSafe', label: 'cmd_vel_safe', color: '#2ee66b' },
-      { key: 'speed', label: 'actual', color: '#50c8ff' },
+      { key: 'cmdRaw', label: 'cmd_vel_raw', color: '#9aa4ad', dashed: true },
+      { key: 'cmdSafe', label: 'cmd_vel_safe', color: '#3fb68b' },
+      { key: 'speed', label: 'actual', color: '#6cb2d6' },
     ],
   });
   drawOscilloscope($('chartVoltage'), h, {
     title: 'Pack Voltage', unit: ' V', yMin: 18, yMax: 28, windowS, decimals: 1,
     series: [
-      { key: 'vTerm', label: 'V_term', color: '#ffd23e' },
-      { key: 'ocv', label: 'OCV', color: '#8fa9bf', dashed: true },
+      { key: 'vTerm', label: 'V_term', color: '#d9c24a' },
+      { key: 'ocv', label: 'OCV', color: '#9aa4ad', dashed: true },
     ],
-    limits: [{ value: 19.2, label: '19.2 V cutoff', color: '#ff4545' }],
+    limits: [{ value: 19.2, label: '19.2 V cutoff', color: '#e5484d' }],
   });
   drawOscilloscope($('chartCurrent'), h, {
     title: 'Pack Current', unit: ' A', yMin: -10, yMax: 18, windowS, decimals: 1,
     series: [
-      { key: 'iPack', label: 'I_pack', color: '#ff9f2e' },
-      { key: 'iReq', label: 'I_requested', color: '#8fa9bf', dashed: true },
+      { key: 'iPack', label: 'I_pack', color: '#e08a3c' },
+      { key: 'iReq', label: 'I_requested', color: '#9aa4ad', dashed: true },
     ],
-    limits: [{ value: 15, label: '15.0 A limit', color: '#ff4545' }],
+    limits: [{ value: 15, label: '15.0 A limit', color: '#e5484d' }],
   });
   if (S.chart4Mode === 'track') {
     drawOscilloscope($('chartAux'), h, {
       title: 'Tracking / Lat Accel', unit: '', yMin: -0.4, yMax: 1.6, windowS, decimals: 2,
       series: [
-        { key: 'trackErr', label: 'track err m', color: '#c792ff' },
-        { key: 'latAccelG', label: 'lat accel g', color: '#50c8ff' },
+        { key: 'trackErr', label: 'track err m', color: '#a58fc0' },
+        { key: 'latAccelG', label: 'lat accel g', color: '#6cb2d6' },
       ],
     });
   } else {
     drawOscilloscope($('chartAux'), h, {
       title: 'Pack Temp / SoC', unit: '', yMin: 0, yMax: 100, windowS, decimals: 0,
       series: [
-        { key: 'tempC', label: 'temp C', color: '#ff7a3e' },
-        { key: 'socPct', label: 'SoC %', color: '#2ee66b' },
+        { key: 'tempC', label: 'temp C', color: '#d96c47' },
+        { key: 'socPct', label: 'SoC %', color: '#3fb68b' },
       ],
-      limits: [{ value: 60, label: '60 C stop', color: '#ff4545' }],
+      limits: [{ value: 60, label: '60 C stop', color: '#e5484d' }],
     });
   }
 }
@@ -592,7 +637,9 @@ let fpsEma = 60;
 function frame(nowMs) {
   requestAnimationFrame(frame);
   if (lastFrameMs === null) lastFrameMs = nowMs;
-  const frameDt = Math.min((nowMs - lastFrameMs) / 1000, 0.1);
+  // Clamp before the accumulator: background-tab deltas must not spiral
+  // the 50 Hz loop or fast-forward the vehicle (see clampFrameDt tests).
+  const frameDt = clampFrameDt((nowMs - lastFrameMs) / 1000);
   lastFrameMs = nowMs;
   if (frameDt > 0) fpsEma = fpsEma * 0.92 + (1 / frameDt) * 0.08;
 
@@ -665,10 +712,11 @@ function exportJson() {
     scenario: S.scenario,
     results: S.results,
     metrics: { ...S.metrics, statesSeen: [...S.metrics.statesSeen] },
+    faultInjectionSummary: S.faultEvents,
     scenarioDefinition: currentScenarioJson(),
     telemetry: S.history,
   }, null, 2), 'application/json');
-  setStatus(`Exported telemetry JSON (${S.history.length} rows, scorecard, scenario).`);
+  setStatus(`Exported telemetry JSON (${S.history.length} rows, scorecard, ${S.faultEvents.length} fault events, scenario).`);
 }
 
 /* ============================ UI bindings ============================ */
@@ -686,6 +734,14 @@ function bindUi() {
     $('btnPlayPause').textContent = S.running ? 'Pause' : 'Play';
   });
   $('btnReset').addEventListener('click', () => resetSim('Simulation reset.'));
+  $('btnStepTick').addEventListener('click', () => {
+    // Pause-frame inspection: advance exactly one 50 Hz tick.
+    S.running = false;
+    $('btnPlayPause').textContent = 'Play';
+    physicsStep();
+    drawScene();
+    setStatus(`Stepped one tick: t = ${S.t.toFixed(2)} s, step ${S.step}.`);
+  });
   $('scenarioSelect').addEventListener('change', async (e) => {
     S.scenario = e.target.value;
     if (S.scenario === 'uwindsor') {
@@ -733,6 +789,11 @@ function bindUi() {
   $('btnInjectFault').addEventListener('click', () => injectCellFault(2.5));
   $('btnResetFault').addEventListener('click', () => {
     if (S.sm.resetFaultLatch()) {
+      S.faultEvents.push({
+        triggerSource: 'operator reset', tTriggerS: Number(S.t.toFixed(3)),
+        stateAfter: 'NOMINAL (next tick)', timeToMitigationMs: 0,
+        latchReleaseCondition: 'explicit Reset Fault Latch with raw input clear',
+      });
       S.metrics.latchResetOk = true;
       setStatus('Fault latch reset by operator. State machine returns to normal priority evaluation.');
     } else {

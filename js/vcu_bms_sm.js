@@ -49,6 +49,22 @@ export const DEFAULT_SM_CONFIG = Object.freeze({
 });
 
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+const finiteOr = (v, fallback) => (Number.isFinite(v) ? v : fallback);
+
+/** Hard cap on one rendered frame's contribution to the 50 Hz accumulator. */
+export const MAX_FRAME_DT_S = 0.1;
+
+/**
+ * Clamp a requestAnimationFrame delta before it feeds the fixed-step
+ * accumulator. A backgrounded tab can report multi-second deltas; without
+ * this clamp the accumulator spirals through hundreds of catch-up ticks
+ * (or, with a guard, silently fast-forwards). Negative deltas from clock
+ * skew and non-finite values collapse to zero.
+ */
+export function clampFrameDt(frameDtS, maxS = MAX_FRAME_DT_S) {
+  if (!Number.isFinite(frameDtS) || frameDtS <= 0) return 0;
+  return Math.min(frameDtS, maxS);
+}
 
 export class VcuBmsStateMachine {
   constructor(config = {}) {
@@ -105,15 +121,20 @@ export class VcuBmsStateMachine {
    */
   step(input) {
     const c = this.cfg;
-    const {
-      simTime = 0,
-      cmdVelRaw = 0,
-      vTerm,
-      currentA = 0,
-      tempC = 25,
-      commandAgeS = 0,
-      cellFault = false,
-    } = input;
+    const raw = input ?? {};
+    // Invalid-telemetry guard: a NaN/Infinity sensor value must never read
+    // as "all limits satisfied" (every NaN comparison is false, which
+    // would otherwise fall through to NOMINAL with full authority).
+    const telemetryValid =
+      Number.isFinite(raw.vTerm) && Number.isFinite(raw.currentA ?? 0) &&
+      Number.isFinite(raw.tempC ?? 25) && Number.isFinite(raw.cmdVelRaw ?? 0);
+    const simTime = finiteOr(raw.simTime, 0);
+    const cmdVelRaw = clamp(finiteOr(raw.cmdVelRaw, 0), 0, 30);
+    const vTerm = finiteOr(raw.vTerm, 0);
+    const currentA = clamp(finiteOr(raw.currentA, 0), -50, 200);
+    const tempC = clamp(finiteOr(raw.tempC, 25), -60, 200);
+    const commandAgeS = clamp(finiteOr(raw.commandAgeS, 0), 0, 3600);
+    const cellFault = Boolean(raw.cellFault);
 
     if (cellFault) this.setCellFault(true);
     else this.faultInputActive = false;
@@ -177,10 +198,12 @@ export class VcuBmsStateMachine {
         ? 'cell fault active, latched'
         : 'cell fault cleared but latch held until explicit reset';
       factor = 0;
-    } else if (watchdogTripped || this.inUndervoltageStop ||
+    } else if (!telemetryValid || watchdogTripped || this.inUndervoltageStop ||
                this.inThermalStop || overloadStop) {
       state = BMS_STATES.SAFE_STOP;
-      reason = watchdogTripped
+      reason = !telemetryValid
+        ? 'invalid telemetry (non-finite sensor/command value), fail-safe stop'
+        : watchdogTripped
         ? `command watchdog timeout (${(commandAgeS * 1000).toFixed(0)} ms > 500 ms)`
         : this.inUndervoltageStop
           ? `pack voltage ${vTerm.toFixed(2)} V at/below ${c.vCutoff} V cutoff`
