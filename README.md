@@ -5,9 +5,9 @@
 
 A small electric car drives itself around a loop in your browser. It steers, slows down for other cars, and stops when something goes wrong. Under the hood it runs the same kind of safety checks a real car's control computer runs, 50 times per second.
 
-<!-- Demo clip: record it (see "Record a demo" below), save as assets/demo.gif, then uncomment.
-![Demo](assets/demo.gif)
--->
+![Demo: yield, watchdog stop, and latched fault](assets/demo.gif)
+
+*18-second capture of the real app: normal driving, a yield stop, a watchdog stop, and a latched cell fault. Full clip: [assets/demo.mp4](assets/demo.mp4).*
 
 This is a learning project. It does not control a real car.
 
@@ -65,7 +65,7 @@ The tests run the same code the website runs. They check, among other things: vo
 
 The four scenarios were also run start-to-finish in a test harness. All four passed. In a 90-second run, the closest the car came to a stopped obstacle was 6.98 m, and to crossing traffic 4.97 m. The car is 4.4 m long, so both are clear.
 
-What tests cannot check is how it looks. These still need a human look in a real browser: layout on a laptop screen, Demo Mode framing, and frame rate on your machine. The demo clip and screenshots do not exist yet.
+What tests cannot check is how it looks. The clip and stills in `assets/` were captured from the real app running in Chrome, desktop and phone widths. Frame rate on your own machine still needs a look — the capture machine is not your laptop.
 
 ## What this model leaves out
 
@@ -92,7 +92,7 @@ Being clear about limits matters more than sounding impressive:
    ffmpeg -i assets/demo.mp4 -vf "fps=15,scale=960:-1:flags=lanczos" assets/demo.gif
    ```
 
-3. Save three stills with the graphs visible — normal driving, watchdog stop, fault latched — as `assets/still-cruise.png`, `assets/still-watchdog.png`, and `assets/still-fault.png`. Then uncomment the demo image at the top of this file.
+3. Save three stills with the graphs visible — normal driving, watchdog stop, fault latched — as `assets/still-cruise.png`, `assets/still-watchdog.png`, and `assets/still-latch.png`.
 
 ## Files
 

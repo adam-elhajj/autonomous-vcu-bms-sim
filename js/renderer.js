@@ -231,14 +231,16 @@ export class MapRenderer {
     ctx.globalAlpha = fade;
     const narrow = this.transform.w < 560;
     ctx.font = `bold ${narrow ? 11 : 14}px ui-monospace, monospace`;
-    const maxW = narrow ? this.transform.w * 0.52 : 420;
+    const maxW = narrow ? this.transform.w - 20 : 420;
     let text = callout.text;
     while (text.length > 4 && ctx.measureText(text).width + 26 > maxW) {
       text = `${text.slice(0, -2).trimEnd()}…`;
     }
     const tw = Math.min(ctx.measureText(text).width + 26, maxW);
     const x = this.transform.w - tw - 10;
-    const y = demoMode ? 50 : 10; // below the demo clock when present
+    // Narrow canvases: legend occupies the top-left half, so the callout
+    // takes the strip directly below it. Wider: top-right slot.
+    const y = narrow ? 96 : (demoMode ? 50 : 10);
     ctx.fillStyle = 'rgba(10,14,18,0.92)';
     roundRect(ctx, x, y, tw, 30, 15);
     ctx.fill();
@@ -654,9 +656,13 @@ export function drawOscilloscope(canvas, history, cfg) {
     ctx.setLineDash([6, 4]);
     ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(padL + plotW, y); ctx.stroke();
     ctx.setLineDash([]);
+    ctx.font = '9px ui-monospace, monospace';
+    const lw = ctx.measureText(lim.label).width;
+    ctx.fillStyle = 'rgba(10,14,18,0.85)';
+    ctx.fillRect(padL + plotW - lw - 7, y - 13, lw + 6, 11);
     ctx.fillStyle = lim.color;
     ctx.textAlign = 'right'; ctx.textBaseline = 'bottom';
-    ctx.fillText(lim.label, padL + plotW - 3, y - 2);
+    ctx.fillText(lim.label, padL + plotW - 4, y - 2);
   }
 
   // Series.
