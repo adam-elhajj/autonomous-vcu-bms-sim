@@ -1,5 +1,7 @@
 # autonomous-vcu-bms-sim
 
+[![CI](https://github.com/adam-elhajj/autonomous-vcu-bms-sim/actions/workflows/ci.yml/badge.svg)](https://github.com/adam-elhajj/autonomous-vcu-bms-sim/actions/workflows/ci.yml)
+
 **Live demo:** https://adam-elhajj.github.io/autonomous-vcu-bms-sim/
 **Code:** https://github.com/adam-elhajj/autonomous-vcu-bms-sim
 
