@@ -1,0 +1,302 @@
+# autonomous-vcu-bms-sim
+
+A real-time, browser-based autonomous EV simulation that couples three
+systems usually validated separately:
+
+1. **Pure-pursuit path tracking** with yield-zone obstacle avoidance,
+2. a **1st-order Thevenin equivalent-circuit battery model** (OCV(SoC),
+   R0, RC polarisation, Coulomb counting, regen, lumped thermal model), and
+3. a **deterministic 50 Hz VCU/BMS safety state machine** with hysteresis,
+   derating, a 500 ms command watchdog, and explicit fault latching.
+
+Physics, control and the state machine run on a **fixed timestep
+(dt = 0.02 s)**; rendering runs on `requestAnimationFrame` at **60 FPS**.
+Zero backend, zero CDN dependencies, pure HTML/CSS/ES modules — it runs
+offline and deploys to GitHub Pages as-is.
+
+> Simulation for education and portfolio demonstration. Not for control
+> of a real vehicle.
+
+## Live demo
+
+**Live simulation:** https://adam-elhajj.github.io/autonomous-vcu-bms-sim/
+
+<!-- Demo clip placeholder: record a clip (steps below), save it as
+     docs/demo.gif, then uncomment the next line.
+![Live simulation demo](docs/demo.gif)
+-->
+
+## What you see
+
+**Left panel — live top-down map (Canvas, 60 FPS)**
+
+- Green ego EV following the reference loop; two red obstacle vehicles on
+  intersecting routes that force real yield / stop-and-go / restart
+  decisions (first cross-traffic yield at about t = 14 s).
+- Built-in stylised aerial road loop, so it animates immediately. Upload
+  or drag-and-drop your own satellite screenshot (`map.png`) to replace it.
+- Live overlays: heading vector, predicted trajectory, sensor yield-zone
+  arc (turns red on conflict), legend.
+- **Waypoint Editor**: click the map to define custom ego/obstacle loops,
+  then **Export Scenario JSON**.
+
+**Right panel — telemetry & validation dashboard**
+
+- Sim clock, step counter, colour-coded BMS state badge, KPI tiles.
+- Four synchronised scrolling oscilloscope charts: speed
+  (`cmd_vel_raw` dashed vs `cmd_vel_safe` solid vs actual), pack voltage
+  (`V_term` vs `OCV`, 19.2 V cutoff line), pack current (15.0 A limit
+  line), and a toggleable tracking-error/lateral-accel or
+  temperature/SoC chart.
+- Live **Pass/Fail assertion scorecard** for the four scripted scenarios.
+- Fault-injection controls: Inject Obstacle Stop, Drop Command
+  (Watchdog), Inject Cell Fault (Latch), Reset Fault Latch, plus
+  CSV/JSON telemetry export and SoC/grade/aux-load/temperature sliders.
+
+## Scripted scenarios
+
+| Scenario | What happens | Pass criteria (evaluated live) |
+|---|---|---|
+| Urban Stop-and-Go | Stopped obstacle injected ahead at t = 6 s; cross traffic also forces yields | Yield triggered, ego stops, ego restarts, I ≤ 15 A, tracking error < 2 m, V > 19.2 V |
+| Incline + Aux Load | 8 % grade + 7 A aux load from standstill | Requested current > 22 A, `SAFE_STOP` override ≤ 50 ms, `cmd_vel_safe` = 0, actual current clamped ≤ 15 A |
+| Watchdog Timeout | Drive commands dropped at t = 2 s for 1.4 s | Watchdog trips 500–550 ms after the last command (520 ms at 50 Hz), command forced to 0, ego resumes on return |
+| Cell Fault Latch | Cell fault injected at t = 2 s, raw input clears at t = 4 s | `FAULT_LATCHED` persists ≥ 1 s after the input clears; only the explicit Reset Fault Latch button clears it |
+
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph Browser["Browser (GitHub Pages, no backend)"]
+        APP["js/app.js<br/>fixed-step 50 Hz loop<br/>scenario runner + assertions"]
+        CTRL["js/controller.js<br/>pure pursuit + yield zone"]
+        SM["js/vcu_bms_sm.js<br/>VCU/BMS safety state machine"]
+        BATT["js/battery_model.js<br/>Thevenin ECM + thermal"]
+        REND["js/renderer.js<br/>Canvas map + oscilloscopes<br/>60 FPS"]
+        DATA["data/default_scenario.json<br/>waypoints + obstacle paths"]
+        APP --> CTRL
+        APP --> SM
+        APP --> BATT
+        APP --> REND
+        DATA --> APP
+    end
+    TESTS["tests/verify_logic.js<br/>Node regression tests"] --> CTRL
+    TESTS --> SM
+    TESTS --> BATT
+```
+
+The browser and the Node tests import the **exact same ES modules**, so a
+green test run validates the logic that ships to GitHub Pages.
+
+Per 50 Hz tick (`js/app.js`): scripted events fire → obstacle vehicles
+advance → pure-pursuit controller produces `cmd_vel_raw` and steering →
+requested pack current is estimated from longitudinal dynamics
+(`F = m·a + m·g·(Crr + grade) + drag`, `I = F·v / (V·η)`) → the state
+machine returns `cmd_vel_safe` and a current ceiling → actual current is
+clamped to the ceiling and the battery ECM is stepped → bicycle-model
+ego dynamics are integrated and a telemetry row is recorded.
+
+## Models
+
+### Battery (`js/battery_model.js`)
+
+1st-order Thevenin ECM, discharge current positive:
+
+- `SoC -= I·dt / (Q_Ah · 3600)` — Coulomb counting; negative (regen)
+  current charges the pack, SoC clamped to [0, 1].
+- `OCV(SoC)` from a 9-point lookup table (20.3 V at 0 % → 26.8 V at
+  100 %), piecewise-linear interpolation.
+- RC polarisation branch with exact zero-order-hold discretisation:
+  `V1 = V1·e^(-dt/τ) + I·R1·(1 - e^(-dt/τ))`, τ = R1·C1 = 40 s.
+- `V_term = OCV - I·R0 - V1` with R0 = 80 mΩ, R1 = 50 mΩ — this produces
+  the visible voltage sag under load and the two-stage rebound
+  (instant ohmic + slow RC) when load is removed.
+- Lumped thermal model: `C_th·dT/dt = I²(R0+R1) - hA·(T - T_amb)`.
+
+### VCU/BMS state machine (`js/vcu_bms_sm.js`)
+
+Priority order, evaluated every 20 ms tick:
+
+| State | Enter condition | Effect |
+|---|---|---|
+| `FAULT_LATCHED` | Cell fault input active | Command = 0; persists after the input clears until explicit operator reset (reset refused while the fault is still active) |
+| `SAFE_STOP` | Watchdog age > 500 ms, V ≤ 19.2 V, T ≥ 60 °C, or requested I > 22 A | Command = 0 in the same tick; overload stop held for a 1 s cooldown |
+| `THERMAL_DERATE` | T > 45 °C (exit < 42 °C) | Speed scaled, ramping to 20 % authority at 60 °C |
+| `CURRENT_LIMIT` | Requested I > 14.2 A (exit < 13 A) | Command scaled by 15/I so draw lands on the 15 A limit |
+| `VOLTAGE_DERATE` | V_term < 21.6 V (exit > 22.3 V) | Speed scaled, ramping to 15 % authority at the 19.2 V cutoff |
+| `NOMINAL` | All limits satisfied | Full command authority |
+
+Separate enter/exit thresholds (hysteresis) prevent state chatter when a
+signal sits on a threshold.
+
+### Controller (`js/controller.js`)
+
+- Pure pursuit: lookahead `Ld = clamp(2.2 + 0.85·v, 2.6, 8.0)` m,
+  curvature `κ = 2·sin(α)/Ld`, steering `δ = atan(wheelbase·κ)` with a
+  speed-dependent steering bound.
+- Curve speed limited by lateral acceleration: `v ≤ sqrt(a_max/|κ|)`.
+- Yield zone: the ego path ahead is sampled up to 16 m; an obstacle
+  inside the corridor sets a braking-profile speed limit
+  `v = sqrt(2·a·gap)`, stopping 3.4 m before the conflict point.
+  Sampling the future path (not just the forward axis) is what makes the
+  ego yield to cross traffic at intersections.
+- Cross-track tracking error reported every tick.
+
+## Requirements traceability
+
+| ID | Requirement | Implemented in | Verified by |
+|---|---|---|---|
+| REQ-01 | Fixed-step 50 Hz physics/control, 60 FPS rendering | `js/app.js`, `js/renderer.js` | FPS readout; step counter |
+| REQ-02 | Thevenin ECM: OCV table, R0, RC branch, Coulomb counting, regen | `js/battery_model.js` | Test section 1 |
+| REQ-03 | Lumped thermal model (I²R + convection) | `js/battery_model.js` | Test section 1 |
+| REQ-04 | Six-state BMS machine with hysteresis | `js/vcu_bms_sm.js` | Test section 2 |
+| REQ-05 | Current clamping at 15 A; severe-overload SAFE_STOP ≤ 50 ms | `js/vcu_bms_sm.js`, `js/app.js` | Test section 2; Incline scenario |
+| REQ-06 | 500 ms command watchdog, trip 500–550 ms | `js/vcu_bms_sm.js` | Test section 3; Watchdog scenario |
+| REQ-07 | Fault latching until explicit reset | `js/vcu_bms_sm.js` | Test section 4; Cell Fault scenario |
+| REQ-08 | Pure-pursuit tracking, bounded tracking error | `js/controller.js` | Test section 5 |
+| REQ-09 | Yield-zone stop-and-go for obstacles | `js/controller.js` | Test section 5; Urban scenario |
+| REQ-10 | Custom satellite map upload + waypoint editor + scenario export | `index.html`, `js/app.js`, `js/renderer.js` | Manual demo |
+| REQ-11 | Live oscilloscope telemetry + CSV/JSON export | `js/renderer.js`, `js/app.js` | Manual demo |
+| REQ-12 | Zero backend / zero CDN; GitHub Pages deployable | Whole repo | Deploy steps below |
+
+## Run locally
+
+ES modules and the scenario `fetch` need HTTP, so serve the folder
+instead of opening `index.html` as a file:
+
+```bash
+git clone https://github.com/adam-elhajj/autonomous-vcu-bms-sim.git
+cd autonomous-vcu-bms-sim
+python3 -m http.server 8000
+# open http://localhost:8000
+```
+
+**One-line preview from WSL2** (starts the server and opens your Windows
+browser; run from inside the repo folder, `Ctrl+C` stops the server):
+
+```bash
+python3 -m http.server 8000 & sleep 1; explorer.exe http://localhost:8000; wait
+```
+
+Any static server works (`npx serve .`, VS Code Live Server, …). No
+build step, no dependencies to install.
+
+## Run the tests
+
+```bash
+node tests/verify_logic.js
+```
+
+36 checks, exit code 0 on success. Coverage: voltage sag and RC rebound
+under load bursts, regen charging, thermal rise, current clamping,
+SAFE_STOP override within 50 ms on overload, voltage/thermal derate and
+hysteresis, watchdog trip between 500–550 ms (measured 520 ms),
+FAULT_LATCHED persistence and explicit reset, full-loop pure-pursuit
+tracking, and yield-zone stopping/restart.
+
+## Use your own satellite map and trace waypoints
+
+1. Screenshot a top-down satellite view (for example Google Maps) of a
+   local intersection or campus loop. Save it as `map.png`.
+2. Either click **Upload map.png** / drag the image onto the map panel
+   (runtime only), or commit `map.png` next to `index.html` — the app
+   auto-loads a bundled `map.png` on startup and silently falls back to
+   the built-in aerial loop when none exists. (`map.png` is git-ignored
+   by default; remove that line from `.gitignore` to commit yours.)
+3. Click **Waypoint Editor**, pick a path (Ego EV / Obstacle 1 /
+   Obstacle 2), **Clear path**, then click along the road centreline to
+   drop numbered waypoints. The loop closes automatically. Undo and
+   Restore Default Paths are in the editor bar.
+4. Click **Export Scenario JSON**. To make it the default, replace
+   `data/default_scenario.json` with the exported file and commit.
+   World coordinates are metres over a 120 × 80 m area
+   (`world.widthM` / `world.heightM` in the JSON) — pick a screenshot
+   whose footprint is roughly that size, or edit the world size to match
+   your image's real-world extent for correct speeds.
+
+## Record a demo clip / GIF for this README
+
+1. Run the app locally or on GitHub Pages, full-screen the browser, and
+   select the **Urban Stop-and-Go** scenario at 1× (or 2× for a shorter
+   clip). Let it run about 30 s so the injected-obstacle stop, restart,
+   and the t ≈ 14 s cross-traffic yield are all captured.
+2. Record the screen: OBS Studio or the OS recorder (Windows
+   `Win+G`, macOS `Cmd+Shift+5`), or record just the browser tab.
+3. Convert to a README-friendly GIF (aim under ~10 MB, 960 px wide):
+
+   ```bash
+   ffmpeg -i demo.mp4 -vf "fps=15,scale=960:-1:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse" docs/demo.gif
+   ```
+
+4. Reference it near the top of this README:
+   `![Live simulation demo](docs/demo.gif)`
+
+   (GIFs are git-ignored by default in this repo; force-add the one you
+   want to publish with `git add -f docs/demo.gif`, or host the clip in
+   a GitHub release and link it.)
+
+## Push to GitHub and deploy to GitHub Pages
+
+First create an **empty** repository named `autonomous-vcu-bms-sim` on
+GitHub (no README/license — this repo already has them), then from the
+repo folder:
+
+```bash
+git init -b main
+git add .
+git commit -m "autonomous-vcu-bms-sim: 60 FPS VCU/BMS safety simulation"
+git remote add origin https://github.com/adam-elhajj/autonomous-vcu-bms-sim.git
+git push -u origin main
+```
+
+(If the folder is already a git repo with a commit, skip the first three
+commands and just add the remote and push.)
+
+Then enable Pages:
+
+1. In the repo on GitHub, go to **Settings → Pages**.
+2. Under **Build and deployment**, choose **Deploy from a branch**,
+   branch `main`, folder `/ (root)`, and save.
+3. After a minute the site is live at
+   `https://adam-elhajj.github.io/autonomous-vcu-bms-sim/`.
+   No build step is needed — the repo root is the site root, and all
+   asset paths are relative (`./styles.css`, `./js/...`,
+   `./data/default_scenario.json`), so the project subpath works as-is.
+
+## Repository structure
+
+```text
+autonomous-vcu-bms-sim/
+├── index.html                  # app entry point (GitHub Pages root)
+├── styles.css                  # dark HIL-console theme, 65/35 split layout
+├── js/
+│   ├── battery_model.js        # Thevenin ECM + Coulomb counting + thermal
+│   ├── vcu_bms_sm.js           # 50 Hz VCU/BMS safety state machine
+│   ├── controller.js           # pure pursuit + yield zone + path tools
+│   ├── renderer.js             # Canvas map renderer + oscilloscopes
+│   └── app.js                  # fixed-step loop, scenarios, assertions, UI
+├── data/
+│   └── default_scenario.json   # aerial loop + obstacle paths
+├── tests/
+│   └── verify_logic.js         # Node regression tests (36 checks)
+├── package.json                # type: module; npm test / npm start
+├── LICENSE                     # MIT
+└── .gitignore
+```
+
+## Design notes and limitations
+
+- The pack is a small 24 V-class rover/EV pack (20 Ah, 15 A continuous
+  limit, 19.2 V cutoff) — parameters live in `DEFAULT_BATTERY_PARAMS`
+  and `DEFAULT_SM_CONFIG` and are easy to retune for another vehicle.
+- Obstacle vehicles follow fixed paths at constant speed; perception is
+  represented by the yield corridor, not a sensor model.
+- The current estimate is a longitudinal point-mass model; there is no
+  motor/inverter efficiency map or tyre model.
+- In the Incline scenario the vehicle stays in `SAFE_STOP` while the
+  grade + aux load demand exceeds the severe-overload threshold; lower
+  the Grade or Aux sliders and it recovers after the cooldown — that is
+  the intended safety behaviour, and a good thing to demo live.
+
+## License
+
+MIT — see [LICENSE](LICENSE).

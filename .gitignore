@@ -1,0 +1,21 @@
+# OS / editor noise
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Node (tests run with plain node; no dependencies are installed)
+node_modules/
+
+# Local exports and recordings
+*.csv
+!data/*.json
+telemetry*.json
+scenario-export*.json
+*.gif
+*.mp4
+*.webm
+
+# Custom satellite map: keep the repo light; add map.png locally.
+# Remove the next line if you want to commit your own map image.
+map.png

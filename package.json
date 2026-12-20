@@ -1,0 +1,1 @@
+{"description":"Real-time autonomous EV simulation: pure-pursuit control, Thevenin ECM battery model, deterministic 50 Hz VCU/BMS safety state machine. Zero backend, zero CDN, GitHub Pages ready.","license":"MIT","name":"autonomous-vcu-bms-sim","private":true,"scripts":{"start":"python3 -m http.server 8000","test":"node tests/verify_logic.js"},"type":"module","version":"1.0.0"}

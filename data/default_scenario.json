@@ -1,0 +1,109 @@
+{
+  "ego": {
+    "cruiseSpeedMps": 4.2,
+    "start": {
+      "headingRad": 0.05,
+      "x": 15,
+      "y": 15
+    },
+    "waypoints": [
+      {
+        "x": 15,
+        "y": 15
+      },
+      {
+        "x": 55,
+        "y": 12
+      },
+      {
+        "x": 95,
+        "y": 15
+      },
+      {
+        "x": 108,
+        "y": 32
+      },
+      {
+        "x": 105,
+        "y": 58
+      },
+      {
+        "x": 80,
+        "y": 70
+      },
+      {
+        "x": 38,
+        "y": 70
+      },
+      {
+        "x": 14,
+        "y": 55
+      },
+      {
+        "x": 12,
+        "y": 32
+      }
+    ]
+  },
+  "environment": {
+    "auxLoadA": 1.2,
+    "gradePct": 0,
+    "initialSocPct": 82,
+    "initialTempC": 31
+  },
+  "name": "Campus aerial loop with two crossing traffic paths",
+  "obstacles": [
+    {
+      "id": "cross-traffic-north-south",
+      "radiusM": 1.6,
+      "speedMps": 2.6,
+      "startDistanceM": 100,
+      "waypoints": [
+        {
+          "x": 60,
+          "y": 4
+        },
+        {
+          "x": 60,
+          "y": 76
+        },
+        {
+          "x": 65,
+          "y": 76
+        },
+        {
+          "x": 65,
+          "y": 4
+        }
+      ]
+    },
+    {
+      "id": "cross-traffic-east-west",
+      "radiusM": 1.6,
+      "speedMps": 2.1,
+      "startDistanceM": 200,
+      "waypoints": [
+        {
+          "x": 4,
+          "y": 42
+        },
+        {
+          "x": 116,
+          "y": 42
+        },
+        {
+          "x": 116,
+          "y": 47
+        },
+        {
+          "x": 4,
+          "y": 47
+        }
+      ]
+    }
+  ],
+  "world": {
+    "heightM": 80,
+    "widthM": 120
+  }
+}

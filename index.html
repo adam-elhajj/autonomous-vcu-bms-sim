@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>autonomous-vcu-bms-sim | VCU/BMS Safety Simulation</title>
+<meta name="description" content="Real-time 60 FPS autonomous EV simulation: pure-pursuit control, 1st-order Thevenin battery model, and a deterministic 50 Hz VCU/BMS safety state machine. Zero backend, zero CDN.">
+<link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <div class="brand-mark" aria-hidden="true">EV</div>
+    <div>
+      <h1>autonomous-vcu-bms-sim</h1>
+      <p>Pure-pursuit control &middot; Thevenin ECM battery &middot; 50 Hz VCU/BMS safety state machine</p>
+    </div>
+  </div>
+  <div class="header-readouts">
+    <div class="readout"><span class="readout-label">Sim clock</span><span id="simClock" class="readout-value">00:00</span></div>
+    <div class="readout"><span class="readout-label">Step</span><span id="stepCounter" class="readout-value">0</span></div>
+    <div class="readout"><span class="readout-label">BMS state</span><span id="stateBadge" class="state-badge">NOMINAL</span></div>
+  </div>
+</header>
+
+<main class="layout">
+  <!-- ======================= LEFT: live map simulation ======================= -->
+  <section class="panel map-panel" id="mapPanel">
+    <div class="panel-head">
+      <h2>Live top-down simulation</h2>
+      <span id="mapHint" class="hint">Built-in aerial loop &middot; drop a satellite <code>map.png</code> here to replace it</span>
+    </div>
+    <div class="canvas-wrap">
+      <canvas id="mapCanvas" aria-label="Animated top-down map with ego and obstacle vehicles"></canvas>
+    </div>
+
+    <div class="controls" role="group" aria-label="Simulation controls">
+      <button id="btnPlayPause" class="btn primary" type="button">Pause</button>
+      <button id="btnReset" class="btn" type="button">Reset</button>
+      <label class="btn file-btn">Upload map.png
+        <input id="mapUpload" type="file" accept="image/*" hidden>
+      </label>
+      <button id="btnEditor" class="btn toggle" type="button" aria-pressed="false">Waypoint Editor</button>
+      <button id="btnInjectObstacle" class="btn warn" type="button">Inject Obstacle Stop</button>
+      <button id="btnDropCommand" class="btn warn" type="button">Drop Command (Watchdog)</button>
+      <button id="btnInjectFault" class="btn danger" type="button">Inject Cell Fault (Latch)</button>
+      <button id="btnResetFault" class="btn" type="button">Reset Fault Latch</button>
+      <button id="btnExportCsv" class="btn" type="button">Export CSV</button>
+      <button id="btnExportJson" class="btn" type="button">Export JSON</button>
+    </div>
+
+    <div id="editorBar" class="editor-bar" hidden>
+      <span class="editor-title">Waypoint editor:</span>
+      <label>Path
+        <select id="editorTarget">
+          <option value="ego">Ego EV</option>
+          <option value="obstacle0">Obstacle 1</option>
+          <option value="obstacle1">Obstacle 2</option>
+        </select>
+      </label>
+      <span class="hint">Click on the map to append a waypoint to the selected loop.</span>
+      <button id="btnUndoPoint" class="btn small" type="button">Undo point</button>
+      <button id="btnClearPath" class="btn small" type="button">Clear path</button>
+      <button id="btnRestorePaths" class="btn small" type="button">Restore default paths</button>
+      <button id="btnExportScenario" class="btn small" type="button">Export Scenario JSON</button>
+    </div>
+
+    <div class="scenario-bar">
+      <label>Scripted scenario
+        <select id="scenarioSelect">
+          <option value="urban">Urban Stop-and-Go</option>
+          <option value="incline">Incline + Aux Load</option>
+          <option value="watchdog">Watchdog Timeout</option>
+          <option value="fault">Cell Fault Latch</option>
+          <option value="free">Free Drive (no script)</option>
+        </select>
+      </label>
+      <label>Speed
+        <select id="speedSelect">
+          <option value="0.5">0.5x</option>
+          <option value="1" selected>1x</option>
+          <option value="2">2x</option>
+          <option value="4">4x</option>
+        </select>
+      </label>
+      <label>Initial SoC <span id="socVal">82%</span>
+        <input id="socSlider" type="range" min="5" max="100" value="82">
+      </label>
+      <label>Grade <span id="gradeVal">0%</span>
+        <input id="gradeSlider" type="range" min="-6" max="12" value="0" step="0.5">
+      </label>
+      <label>Aux load <span id="auxVal">1.2 A</span>
+        <input id="auxSlider" type="range" min="0" max="10" value="1.2" step="0.2">
+      </label>
+      <label>Pack temp <span id="tempVal">31 C</span>
+        <input id="tempSlider" type="range" min="0" max="58" value="31">
+      </label>
+    </div>
+    <p id="statusLine" class="status-line" role="status"></p>
+  </section>
+
+  <!-- ======================= RIGHT: telemetry dashboard ======================= -->
+  <aside class="panel dash-panel">
+    <div class="panel-head">
+      <h2>Telemetry &amp; validation</h2>
+      <span id="fpsReadout" class="hint">-- FPS render / 50 Hz physics</span>
+    </div>
+
+    <div class="kpi-grid">
+      <div class="kpi"><span>Speed</span><strong id="kpiSpeed">0.0 m/s</strong></div>
+      <div class="kpi"><span>Pack voltage</span><strong id="kpiVoltage">-- V</strong></div>
+      <div class="kpi"><span>Pack current</span><strong id="kpiCurrent">-- A</strong></div>
+      <div class="kpi"><span>SoC / Temp</span><strong id="kpiSocTemp">--</strong></div>
+      <div class="kpi"><span>Tracking error</span><strong id="kpiTrack">-- m</strong></div>
+      <div class="kpi"><span>Derate factor</span><strong id="kpiDerate">1.00</strong></div>
+    </div>
+    <p id="stateReason" class="state-reason">all limits satisfied</p>
+
+    <canvas id="chartSpeed" class="chart" aria-label="Speed chart"></canvas>
+    <canvas id="chartVoltage" class="chart" aria-label="Pack voltage chart"></canvas>
+    <canvas id="chartCurrent" class="chart" aria-label="Pack current chart"></canvas>
+    <div class="chart-toggle">
+      <button id="btnChartToggle" class="btn small" type="button">Chart 4: Tracking / Lat Accel (click for Temp / SoC)</button>
+    </div>
+    <canvas id="chartAux" class="chart" aria-label="Auxiliary chart"></canvas>
+
+    <h3>Pass / Fail assertion scorecard</h3>
+    <table class="scorecard">
+      <thead><tr><th>Scripted scenario</th><th>Result</th></tr></thead>
+      <tbody id="scorecardBody"></tbody>
+    </table>
+    <ul id="assertionDetails" class="assertion-details"></ul>
+    <p class="hint">Assertions evaluate live against the running simulation.
+      Headless regression suite: <code>node tests/verify_logic.js</code></p>
+  </aside>
+</main>
+
+<footer class="footer">
+  <span>Zero backend &middot; zero CDN &middot; pure ES modules &middot; GitHub Pages ready</span>
+  <span>Simulation for education and portfolio demonstration. Not for control of a real vehicle.</span>
+</footer>
+
+<script type="module" src="./js/app.js"></script>
+</body>
+</html>
