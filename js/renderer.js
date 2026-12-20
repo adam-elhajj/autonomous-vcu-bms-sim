@@ -121,22 +121,22 @@ export class MapRenderer {
     if (this.mapImage) this.drawSatelliteImage(w, h);
     else this.drawFallbackAerial(scene);
 
-    this.drawPath(scene.egoPath, 'rgba(46,230,107,0.55)', 2, [7, 6]);
+    this.drawPath(scene.egoPath, 'rgba(63,182,139,0.55)', 2, [7, 6]);
     for (const ob of scene.obstacles) {
-      this.drawPath(ob.pathPoints, 'rgba(255,69,69,0.35)', 1.5, [4, 6]);
+      this.drawPath(ob.pathPoints, 'rgba(229,72,77,0.35)', 1.5, [4, 6]);
     }
 
     if (scene.editor.enabled) this.drawEditorPoints(scene);
     this.drawYieldZone(scene);
     this.drawPredictedTrajectory(scene.predicted);
     for (const ob of scene.obstacles) {
-      this.drawVehicle(ob.x, ob.y, ob.heading, '#e33b3b', '#7d1515', ob.label);
+      this.drawVehicle(ob.x, ob.y, ob.heading, '#e5484d', '#7d1515', ob.label);
     }
     if (scene.injectedObstacle) {
       const o = scene.injectedObstacle;
-      this.drawVehicle(o.x, o.y, o.heading, '#ff8a2e', '#7d3c08', 'STOPPED');
+      this.drawVehicle(o.x, o.y, o.heading, '#e08a3c', '#7d3c08', 'STOPPED', true);
     }
-    this.drawVehicle(scene.ego.x, scene.ego.y, scene.ego.heading, '#22c55e', '#0d5c2a', 'EGO');
+    this.drawVehicle(scene.ego.x, scene.ego.y, scene.ego.heading, '#3fb68b', '#0d5c2a', 'EGO');
     this.drawHeadingVector(scene.ego);
     this.drawLegend(scene);
     this.drawGridTicks();
@@ -222,10 +222,13 @@ export class MapRenderer {
     ctx.save();
     ctx.globalAlpha = fade;
     ctx.font = 'bold 14px ui-monospace, monospace';
-    const tw = ctx.measureText(callout.text).width + 30;
+    const tw = Math.min(ctx.measureText(callout.text).width + 30, this.transform.w - 16);
     const x = (this.transform.w - tw) / 2;
+    // On narrow (phone) canvases the centred pill covers the legend;
+    // drop it below the legend box instead.
+    const y = this.transform.w < 560 ? 104 : 14;
     ctx.fillStyle = 'rgba(5,10,15,0.85)';
-    roundRect(ctx, x, 14, tw, 32, 16);
+    roundRect(ctx, x, y, tw, 32, 16);
     ctx.fill();
     ctx.strokeStyle = callout.color;
     ctx.lineWidth = 1.8;
@@ -233,7 +236,7 @@ export class MapRenderer {
     ctx.fillStyle = callout.color;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(callout.text, x + tw / 2, 30);
+    ctx.fillText(callout.text, x + tw / 2, y + 16);
     ctx.restore();
   }
 
@@ -393,9 +396,9 @@ export class MapRenderer {
     ctx.moveTo(c.x, c.y);
     ctx.arc(c.x, c.y, r, a - halfAngle, a + halfAngle);
     ctx.closePath();
-    ctx.fillStyle = scene.yieldActive ? 'rgba(255,69,69,0.20)' : 'rgba(80,200,255,0.13)';
+    ctx.fillStyle = scene.yieldActive ? 'rgba(229,72,77,0.20)' : 'rgba(108,178,214,0.13)';
     ctx.fill();
-    ctx.strokeStyle = scene.yieldActive ? 'rgba(255,69,69,0.75)' : 'rgba(80,200,255,0.45)';
+    ctx.strokeStyle = scene.yieldActive ? 'rgba(229,72,77,0.75)' : 'rgba(108,178,214,0.45)';
     ctx.lineWidth = 1.4;
     ctx.stroke();
   }
@@ -409,7 +412,7 @@ export class MapRenderer {
       if (i === 0) ctx.moveTo(s.x, s.y);
       else ctx.lineTo(s.x, s.y);
     });
-    ctx.strokeStyle = 'rgba(120,230,255,0.95)';
+    ctx.strokeStyle = 'rgba(108,178,214,0.95)';
     ctx.lineWidth = 1.8;
     ctx.setLineDash([3, 5]);
     ctx.stroke();
@@ -437,12 +440,15 @@ export class MapRenderer {
     ctx.closePath(); ctx.fill();
   }
 
-  drawVehicle(x, y, heading, body, dark, label) {
+  drawVehicle(x, y, heading, body, dark, label, labelBelow = false) {
     const ctx = this.ctx;
     const c = this.worldToScreen(x, y);
     const scale = this.transform.scale;
-    const len = Math.max(4.4 * scale, 20);
-    const wid = Math.max(2.0 * scale, 10);
+    // True world footprint: 4.4 m x 2.0 m at map scale. A pixel minimum
+    // here inflates the body on small screens (20 px at phone zoom is
+    // ~7.4 m), making correctly separated vehicles look collided.
+    const len = 4.4 * scale;
+    const wid = 2.0 * scale;
     ctx.save();
     ctx.translate(c.x, c.y);
     ctx.rotate(-heading);
@@ -472,20 +478,22 @@ export class MapRenderer {
     ctx.fill();
     // Headlights.
     ctx.fillStyle = '#fff6c9';
-    ctx.beginPath(); ctx.arc(len * 0.48, -wid * 0.30, 2.2, 0, Math.PI * 2); ctx.fill();
-    ctx.beginPath(); ctx.arc(len * 0.48, wid * 0.30, 2.2, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(len * 0.48, -wid * 0.30, Math.max(1, wid * 0.14), 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(len * 0.48, wid * 0.30, Math.max(1, wid * 0.14), 0, Math.PI * 2); ctx.fill();
     ctx.restore();
 
     if (label) {
-      ctx.font = 'bold 10px system-ui, sans-serif';
+      const small = scale < 4.5;
+      ctx.font = `bold ${small ? 8 : 10}px system-ui, sans-serif`;
       ctx.textAlign = 'center';
-      const tw = ctx.measureText(label).width + 10;
+      const tw = ctx.measureText(label).width + 8;
+      const ly = labelBelow ? c.y + wid + 4 : c.y - wid - 18;
       ctx.fillStyle = 'rgba(5,10,15,0.72)';
-      roundRect(ctx, c.x - tw / 2, c.y - wid - 18, tw, 14, 4);
+      roundRect(ctx, c.x - tw / 2, ly, tw, 14, 4);
       ctx.fill();
-      ctx.fillStyle = '#e8f4ff';
+      ctx.fillStyle = '#e6e9ec';
       ctx.textBaseline = 'middle';
-      ctx.fillText(label, c.x, c.y - wid - 10.5);
+      ctx.fillText(label, c.x, ly + 7.5);
     }
   }
 
@@ -493,15 +501,15 @@ export class MapRenderer {
     const ctx = this.ctx;
     const items = scene.demoMode
       ? [
-          ['#22c55e', 'Ego'],
-          ['#e33b3b', 'Obstacle'],
-          ['#78e6ff', 'Planned Path'],
+          ['#3fb68b', 'Ego'],
+          ['#e5484d', 'Obstacle'],
+          ['#6cb2d6', 'Planned Path'],
           [scene.yieldActive ? '#e5484d' : '#6cb2d6', 'Yield Zone'],
         ]
       : [
-          ['#22c55e', 'Ego EV'],
-          ['#e33b3b', 'Obstacle vehicle'],
-          ['#78e6ff', 'Predicted trajectory'],
+          ['#3fb68b', 'Ego EV'],
+          ['#e5484d', 'Obstacle vehicle'],
+          ['#6cb2d6', 'Predicted trajectory'],
           [scene.yieldActive ? '#e5484d' : '#6cb2d6',
             scene.yieldActive ? 'Yield zone: OBSTACLE' : 'Sensor yield zone'],
         ];
