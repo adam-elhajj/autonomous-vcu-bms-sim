@@ -21,10 +21,10 @@
  *   7. bicycle-model ego dynamics integrated, telemetry row recorded
  */
 
-import { BatteryModel } from './battery_model.js?v=20261220-2';
-import { VcuBmsStateMachine, BMS_STATES, clampFrameDt } from './vcu_bms_sm.js?v=20261220-2';
-import { PurePursuitController, PathFollower } from './controller.js?v=20261220-2';
-import { MapRenderer, drawOscilloscope, stateColor } from './renderer.js?v=20261220-2';
+import { BatteryModel } from './battery_model.js?v=20261220-3';
+import { VcuBmsStateMachine, BMS_STATES, clampFrameDt } from './vcu_bms_sm.js?v=20261220-3';
+import { PurePursuitController, PathFollower } from './controller.js?v=20261220-3';
+import { MapRenderer, drawOscilloscope, stateColor } from './renderer.js?v=20261220-3';
 
 const DT = 0.02;                 // fixed physics step [s] = 50 Hz
 const G = 9.81;

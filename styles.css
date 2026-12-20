@@ -310,3 +310,26 @@ body.demo-mode .brand p { display: none; }
 .scorecard td, .status-line, code {
   font-variant-numeric: tabular-nums;
 }
+
+/* ---------- narrow / mobile viewport ---------- */
+@media (max-width: 640px) {
+  .layout { padding: 8px; gap: 10px; }
+  .panel { padding: 10px; }
+  .topbar { padding: 10px 12px; gap: 10px; }
+  .brand h1 { font-size: 16px; }
+  .brand-mark { width: 36px; height: 36px; }
+  .header-readouts { gap: 14px; }
+  .readout-value { font-size: 16px; }
+  .state-badge { font-size: 12px; padding: 4px 8px; }
+  #mapCanvas { height: 54vh; min-height: 320px; }
+  body.demo-mode #mapCanvas { height: 62vh; }
+  .controls .btn, .controls .file-btn {
+    flex: 1 1 42%;
+    padding: 10px 8px;
+    font-size: 13px;
+  }
+  .scenario-bar, .editor-bar { gap: 6px; }
+  .scenario-bar select, .editor-bar select { max-width: 100%; }
+  .panel-head h2 { font-size: 13px; }
+  .hint { font-size: 11.5px; }
+}

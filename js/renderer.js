@@ -56,11 +56,15 @@ export class MapRenderer {
 
   /** Fit the world rectangle into the canvas, preserving aspect ratio. */
   computeTransform(w, h) {
-    const pad = 14;
-    const scale = Math.min((w - pad * 2) / this.world.widthM,
-      (h - pad * 2) / this.world.heightM);
+    // Reserve a bottom strip for X-axis tick labels and a left strip for
+    // Y-axis labels, so HUD text never sits on top of the world.
+    const padX = 14;
+    const padTop = 10;
+    const padBottom = 30;
+    const scale = Math.min((w - padX * 2) / this.world.widthM,
+      (h - padTop - padBottom) / this.world.heightM);
     const ox = (w - this.world.widthM * scale) / 2;
-    const oy = (h - this.world.heightM * scale) / 2;
+    const oy = padTop + (h - padTop - padBottom - this.world.heightM * scale) / 2;
     this.transform = { scale, ox, oy, w, h };
     return this.transform;
   }
@@ -115,6 +119,7 @@ export class MapRenderer {
   draw(scene) {
     const { w, h } = this.fitCanvas();
     const ctx = this.ctx;
+    this.labelBoxes = []; // per-frame label collision registry
     this.computeTransform(w, h);
     ctx.clearRect(0, 0, w, h);
 
@@ -142,25 +147,27 @@ export class MapRenderer {
     this.drawGridTicks();
     this.drawScaleBar();
     if (scene.demoMode) this.drawDemoClock(scene);
-    if (scene.callout) this.drawCallout(scene.callout);
+    if (scene.callout) this.drawCallout(scene.callout, scene.demoMode);
   }
 
-  /** Coordinate grid ticks every 20 m along the viewport edges. */
+  /** Coordinate grid ticks along the viewport edges, thinned on mobile. */
   drawGridTicks() {
     const ctx = this.ctx;
     const t = this.transform;
+    const step = t.w < 560 ? 40 : 20;
     ctx.save();
     ctx.strokeStyle = 'rgba(230,233,236,0.35)';
     ctx.fillStyle = 'rgba(230,233,236,0.65)';
     ctx.font = '10px ui-monospace, monospace';
     ctx.lineWidth = 1;
-    for (let x = 0; x <= this.world.widthM; x += 20) {
+    ctx.textBaseline = 'alphabetic';
+    for (let x = 0; x <= this.world.widthM; x += step) {
       const p = this.worldToScreen(x, 0);
-      ctx.beginPath(); ctx.moveTo(p.x, t.h - 14); ctx.lineTo(p.x, t.h - 8); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(p.x, t.h - 22); ctx.lineTo(p.x, t.h - 16); ctx.stroke();
       ctx.textAlign = 'center';
-      ctx.fillText(`${x}`, p.x, t.h - 18);
+      ctx.fillText(`${x}`, p.x, t.h - 5);
     }
-    for (let y = 0; y <= this.world.heightM; y += 20) {
+    for (let y = 0; y <= this.world.heightM; y += step) {
       const p = this.worldToScreen(0, y);
       ctx.beginPath(); ctx.moveTo(8, p.y); ctx.lineTo(14, p.y); ctx.stroke();
       ctx.textAlign = 'left';
@@ -175,7 +182,7 @@ export class MapRenderer {
     const t = this.transform;
     const lenPx = 20 * t.scale;
     const x1 = t.w - 16 - lenPx;
-    const y = t.h - 16;
+    const y = t.h - 34; // own line, clear of the X tick labels below
     ctx.save();
     ctx.strokeStyle = 'rgba(230,233,236,0.8)';
     ctx.fillStyle = 'rgba(230,233,236,0.85)';
@@ -212,31 +219,36 @@ export class MapRenderer {
   }
 
   /**
-   * Event callout pill, top-centre. Full opacity for ~2.2 s, then fades
-   * out by 3 s so recordings show why the curves moved, then get clean.
+   * Event callout pill in a dedicated top-right slot, clear of the
+   * top-left legend at every width. Text clamps with an ellipsis to the
+   * slot width. Full opacity for ~2.2 s, then fades out by 3 s.
    */
-  drawCallout(callout) {
+  drawCallout(callout, demoMode = false) {
     const ctx = this.ctx;
     const fade = callout.age < 2.2 ? 1 : Math.max(0, 1 - (callout.age - 2.2) / 0.8);
     if (fade <= 0) return;
     ctx.save();
     ctx.globalAlpha = fade;
-    ctx.font = 'bold 14px ui-monospace, monospace';
-    const tw = Math.min(ctx.measureText(callout.text).width + 30, this.transform.w - 16);
-    const x = (this.transform.w - tw) / 2;
-    // On narrow (phone) canvases the centred pill covers the legend;
-    // drop it below the legend box instead.
-    const y = this.transform.w < 560 ? 104 : 14;
-    ctx.fillStyle = 'rgba(5,10,15,0.85)';
-    roundRect(ctx, x, y, tw, 32, 16);
+    const narrow = this.transform.w < 560;
+    ctx.font = `bold ${narrow ? 11 : 14}px ui-monospace, monospace`;
+    const maxW = narrow ? this.transform.w * 0.52 : 420;
+    let text = callout.text;
+    while (text.length > 4 && ctx.measureText(text).width + 26 > maxW) {
+      text = `${text.slice(0, -2).trimEnd()}…`;
+    }
+    const tw = Math.min(ctx.measureText(text).width + 26, maxW);
+    const x = this.transform.w - tw - 10;
+    const y = demoMode ? 50 : 10; // below the demo clock when present
+    ctx.fillStyle = 'rgba(10,14,18,0.92)';
+    roundRect(ctx, x, y, tw, 30, 15);
     ctx.fill();
     ctx.strokeStyle = callout.color;
-    ctx.lineWidth = 1.8;
+    ctx.lineWidth = 1.6;
     ctx.stroke();
     ctx.fillStyle = callout.color;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(callout.text, x + tw / 2, y + 16);
+    ctx.fillText(text, x + tw / 2, y + 15);
     ctx.restore();
   }
 
@@ -487,13 +499,27 @@ export class MapRenderer {
       ctx.font = `bold ${small ? 8 : 10}px system-ui, sans-serif`;
       ctx.textAlign = 'center';
       const tw = ctx.measureText(label).width + 8;
-      const ly = labelBelow ? c.y + wid + 4 : c.y - wid - 18;
-      ctx.fillStyle = 'rgba(5,10,15,0.72)';
-      roundRect(ctx, c.x - tw / 2, ly, tw, 14, 4);
+      const th = 14;
+      const lx = Math.min(Math.max(c.x - tw / 2, 4), this.transform.w - tw - 4);
+      // Candidate slots in preference order; first slot that does not
+      // overlap an already-placed label (EGO / STOPPED / OBS 1 / OBS 2)
+      // and stays inside the canvas wins.
+      const above = c.y - wid - th - 4;
+      const below = c.y + wid + 4;
+      const candidates = labelBelow
+        ? [below, above, below + th + 2, above - th - 2]
+        : [above, below, above - th - 2, below + th + 2];
+      const overlaps = (y) => (this.labelBoxes ?? []).some((b) =>
+        lx < b.x + b.w + 2 && lx + tw + 2 > b.x && y < b.y + b.h + 2 && y + th + 2 > b.y);
+      let ly = candidates.find((y) => y >= 4 && y + th <= this.transform.h - 24 && !overlaps(y));
+      if (ly === undefined) ly = Math.min(Math.max(candidates[0], 4), this.transform.h - th - 24);
+      (this.labelBoxes ??= []).push({ x: lx, y: ly, w: tw, h: th });
+      ctx.fillStyle = 'rgba(10,14,18,0.88)';
+      roundRect(ctx, lx, ly, tw, th, 4);
       ctx.fill();
       ctx.fillStyle = '#e6e9ec';
       ctx.textBaseline = 'middle';
-      ctx.fillText(label, c.x, ly + 7.5);
+      ctx.fillText(label, lx + tw / 2, ly + th / 2 + 0.5);
     }
   }
 
@@ -517,7 +543,7 @@ export class MapRenderer {
     const longest = Math.max(...items.map(([, text]) => ctx.measureText(text).width));
     const boxW = Math.min(longest + 52, this.transform.w - 20);
     const boxH = items.length * 17 + 12;
-    ctx.fillStyle = 'rgba(5,10,15,0.74)';
+    ctx.fillStyle = 'rgba(10,14,18,0.94)';
     roundRect(ctx, 10, 10, boxW, boxH, 7);
     ctx.fill();
     ctx.strokeStyle = 'rgba(255,255,255,0.16)';
@@ -526,7 +552,7 @@ export class MapRenderer {
       const y = 24 + i * 17;
       ctx.fillStyle = color;
       ctx.fillRect(20, y - 4, 14, 8);
-      ctx.fillStyle = '#dbe9f5';
+      ctx.fillStyle = '#e6e9ec';
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
       ctx.fillText(text, 41, y);
