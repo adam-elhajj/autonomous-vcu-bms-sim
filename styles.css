@@ -258,3 +258,47 @@ input[type="range"] { width: min(118px, 100%); accent-color: var(--accent); }
   .brand h1 { font-size: 18px; }
   .header-readouts { gap: 16px; }
 }
+
+/* ---------- calibration readout ---------- */
+.calibration-readout {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--accent-2);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 5px 9px;
+  background: rgba(80, 200, 255, 0.06);
+  white-space: nowrap;
+}
+.editor-bar input[type="number"] {
+  width: 72px;
+  background: #0a1624;
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 5px 7px;
+  font: inherit;
+  font-size: 13px;
+}
+
+/* ---------- Demo / Record Mode ----------
+   Hides debug chrome, dims the dashboard, and leaves a clean map +
+   compact legend + clock so screen recordings read like an internal
+   engineering clip. Play/Pause and the Demo toggle stay reachable. */
+body.demo-mode .scenario-bar,
+body.demo-mode .editor-bar,
+body.demo-mode .footer,
+body.demo-mode .status-line,
+body.demo-mode .assertion-details,
+body.demo-mode .chart-toggle {
+  display: none;
+}
+body.demo-mode .dash-panel { opacity: 0.38; transition: opacity 200ms; }
+body.demo-mode .dash-panel:hover { opacity: 1; }
+body.demo-mode .controls .btn:not(#btnPlayPause):not(#btnDemoMode),
+body.demo-mode .controls .file-btn {
+  display: none;
+}
+body.demo-mode #mapCanvas { height: min(74vh, 760px); }
+body.demo-mode .topbar { padding: 8px 18px; }
+body.demo-mode .brand p { display: none; }

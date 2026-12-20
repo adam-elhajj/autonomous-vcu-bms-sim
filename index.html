@@ -41,6 +41,7 @@
         <input id="mapUpload" type="file" accept="image/*" hidden>
       </label>
       <button id="btnEditor" class="btn toggle" type="button" aria-pressed="false">Waypoint Editor</button>
+      <button id="btnDemoMode" class="btn toggle" type="button" aria-pressed="false">Demo / Record Mode</button>
       <button id="btnInjectObstacle" class="btn warn" type="button">Inject Obstacle Stop</button>
       <button id="btnDropCommand" class="btn warn" type="button">Drop Command (Watchdog)</button>
       <button id="btnInjectFault" class="btn danger" type="button">Inject Cell Fault (Latch)</button>
@@ -63,6 +64,11 @@
       <button id="btnClearPath" class="btn small" type="button">Clear path</button>
       <button id="btnRestorePaths" class="btn small" type="button">Restore default paths</button>
       <button id="btnExportScenario" class="btn small" type="button">Export Scenario JSON</button>
+      <span id="calibrationReadout" class="calibration-readout">Scale: -- m/px</span>
+      <label>World W (m) <input id="worldWidthInput" type="number" min="20" max="2000" step="1" value="120"></label>
+      <label>World H (m) <input id="worldHeightInput" type="number" min="20" max="2000" step="1" value="80"></label>
+      <button id="btnApplyCalibration" class="btn small" type="button">Apply calibration</button>
+      <span class="hint">Set W/H from the Google Maps scale bar so traced waypoints keep real speed, lateral-G and yield distances. Lane reference: 3.6 m.</span>
     </div>
 
     <div class="scenario-bar">
@@ -73,6 +79,7 @@
           <option value="watchdog">Watchdog Timeout</option>
           <option value="fault">Cell Fault Latch</option>
           <option value="free">Free Drive (no script)</option>
+          <option value="uwindsor">UWindsor Loop (map.png template)</option>
         </select>
       </label>
       <label>Speed

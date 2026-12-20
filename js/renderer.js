@@ -79,6 +79,25 @@ export class MapRenderer {
     };
   }
 
+  /**
+   * Scale calibration for tracing waypoints over a real satellite image.
+   * The world is defined in metres, so every clicked waypoint already has
+   * realistic speed / lateral-G / yield distances; this readout lets the
+   * user sanity-check the screenshot footprint against a known lane.
+   */
+  calibration() {
+    if (!this.transform) return null;
+    const pxPerMeter = this.transform.scale;
+    return {
+      pxPerMeter,
+      metersPerPixel: 1 / pxPerMeter,
+      laneWidthPx: 3.6 * pxPerMeter,   // one standard 3.6 m lane
+      roadWidthPx: 8.4 * pxPerMeter,   // ego road as drawn
+      worldWidthM: this.world.widthM,
+      worldHeightM: this.world.heightM,
+    };
+  }
+
   /** Resize the backing store for devicePixelRatio; returns CSS size. */
   fitCanvas() {
     const rect = this.canvas.getBoundingClientRect();
@@ -120,6 +139,54 @@ export class MapRenderer {
     this.drawVehicle(scene.ego.x, scene.ego.y, scene.ego.heading, '#22c55e', '#0d5c2a', 'EGO');
     this.drawHeadingVector(scene.ego);
     this.drawLegend(scene);
+    if (scene.demoMode) this.drawDemoClock(scene);
+    if (scene.callout) this.drawCallout(scene.callout);
+  }
+
+  /** Compact recording clock, top-right: "1x  00:14". */
+  drawDemoClock(scene) {
+    const ctx = this.ctx;
+    const mm = String(Math.floor(scene.simTime / 60)).padStart(2, '0');
+    const ss = String(Math.floor(scene.simTime % 60)).padStart(2, '0');
+    const text = `${scene.speedMultiplier}x  ${mm}:${ss}`;
+    ctx.font = 'bold 15px ui-monospace, monospace';
+    const tw = ctx.measureText(text).width + 22;
+    const x = this.transform.w - tw - 12;
+    ctx.fillStyle = 'rgba(5,10,15,0.78)';
+    roundRect(ctx, x, 12, tw, 30, 8);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+    ctx.stroke();
+    ctx.fillStyle = '#e8f4ff';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, x + tw / 2, 27);
+  }
+
+  /**
+   * Event callout pill, top-centre. Full opacity for ~2.2 s, then fades
+   * out by 3 s so recordings show why the curves moved, then get clean.
+   */
+  drawCallout(callout) {
+    const ctx = this.ctx;
+    const fade = callout.age < 2.2 ? 1 : Math.max(0, 1 - (callout.age - 2.2) / 0.8);
+    if (fade <= 0) return;
+    ctx.save();
+    ctx.globalAlpha = fade;
+    ctx.font = 'bold 14px ui-monospace, monospace';
+    const tw = ctx.measureText(callout.text).width + 30;
+    const x = (this.transform.w - tw) / 2;
+    ctx.fillStyle = 'rgba(5,10,15,0.85)';
+    roundRect(ctx, x, 14, tw, 32, 16);
+    ctx.fill();
+    ctx.strokeStyle = callout.color;
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+    ctx.fillStyle = callout.color;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(callout.text, x + tw / 2, 30);
+    ctx.restore();
   }
 
   drawSatelliteImage(w, h) {
@@ -376,13 +443,20 @@ export class MapRenderer {
 
   drawLegend(scene) {
     const ctx = this.ctx;
-    const items = [
-      ['#22c55e', 'Ego EV'],
-      ['#e33b3b', 'Obstacle vehicle'],
-      ['#78e6ff', 'Predicted trajectory'],
-      [scene.yieldActive ? '#ff4545' : '#50c8ff',
-        scene.yieldActive ? 'Yield zone: OBSTACLE' : 'Sensor yield zone'],
-    ];
+    const items = scene.demoMode
+      ? [
+          ['#22c55e', 'Ego'],
+          ['#e33b3b', 'Obstacle'],
+          ['#78e6ff', 'Planned Path'],
+          [scene.yieldActive ? '#ff4545' : '#50c8ff', 'Yield Zone'],
+        ]
+      : [
+          ['#22c55e', 'Ego EV'],
+          ['#e33b3b', 'Obstacle vehicle'],
+          ['#78e6ff', 'Predicted trajectory'],
+          [scene.yieldActive ? '#ff4545' : '#50c8ff',
+            scene.yieldActive ? 'Yield zone: OBSTACLE' : 'Sensor yield zone'],
+        ];
     ctx.font = '11px system-ui, sans-serif';
     const longest = Math.max(...items.map(([, text]) => ctx.measureText(text).width));
     const boxW = Math.min(longest + 52, this.transform.w - 20);

@@ -103,6 +103,12 @@ const S = {
   results: { urban: 'IDLE', incline: 'IDLE', watchdog: 'IDLE', fault: 'IDLE' },
   chart4Mode: 'track',
   editor: { enabled: false, target: 'ego' },
+  demoMode: false,
+  callout: null,              // {text, color, at} event tag on the map
+  prevYield: false,
+  prevState: BMS_STATES.NOMINAL,
+  prevWatchdog: false,
+  defaultData: null,
 };
 
 function freshMetrics() {
@@ -162,6 +168,12 @@ function resetSim(statusMessage) {
   S.metrics = freshMetrics();
   S.lastControl = null;
   S.lastSm = null;
+  S.callout = null;
+  S.prevYield = false;
+  S.prevState = BMS_STATES.NOMINAL;
+  S.prevWatchdog = false;
+  $('worldWidthInput').value = data.world.widthM;
+  $('worldHeightInput').value = data.world.heightM;
   if (S.results[S.scenario] !== 'PASS') S.results[S.scenario] = 'PENDING';
   if (statusMessage) setStatus(statusMessage);
   updateScorecard();
@@ -169,6 +181,11 @@ function resetSim(statusMessage) {
 
 function setStatus(msg) {
   $('statusLine').textContent = msg;
+}
+
+/** Event callout tag on the map; renderer fades it out after ~2.2 s. */
+function setCallout(text, color) {
+  S.callout = { text, color, at: S.t };
 }
 
 /* ============================ plant model ============================ */
@@ -271,6 +288,23 @@ function physicsStep() {
   });
   S.lastSm = sm;
 
+  // Event callouts (edge-triggered, auto-fade in the renderer).
+  if (control.yieldActive && !S.prevYield) {
+    setCallout(`YIELD ~${Math.round(S.t)}s · obstacle ahead`, '#ffb02e');
+  }
+  if (sm.watchdogTripped && !S.prevWatchdog) {
+    setCallout(`WATCHDOG TRIP ${Math.round(commandAgeS * 1000)}ms`, '#ff4545');
+  }
+  if (sm.state === BMS_STATES.FAULT_LATCHED && S.prevState !== BMS_STATES.FAULT_LATCHED) {
+    setCallout('CELL FAULT LATCHED', '#ff2e88');
+  } else if (sm.state === BMS_STATES.SAFE_STOP && S.prevState !== BMS_STATES.SAFE_STOP &&
+             !sm.watchdogTripped) {
+    setCallout('SAFE_STOP · overload / limit', '#ff4545');
+  }
+  S.prevYield = control.yieldActive;
+  S.prevState = sm.state;
+  S.prevWatchdog = sm.watchdogTripped;
+
   // Actual draw: re-estimate at the safe command, clamp traction current
   // to the BMS ceiling (aux load always supplied), regen capped at -8 A.
   const actualEst = estimateCurrent(sm.cmdVelSafe);
@@ -324,7 +358,10 @@ function updateMetrics(control, sm, iReq, iPack, batt) {
   if (control.yieldActive) m.yieldSeen = true;
   if (m.yieldSeen && S.ego.speed < 0.3 && sm.state !== BMS_STATES.SAFE_STOP &&
       sm.state !== BMS_STATES.FAULT_LATCHED) m.yieldStopped = true;
-  if (m.yieldStopped && !control.yieldActive && S.ego.speed > 2) m.restarted = true;
+  if (m.yieldStopped && !control.yieldActive && S.ego.speed > 2) {
+    if (!m.restarted) setCallout('CLEAR · restarting', '#2ee66b');
+    m.restarted = true;
+  }
 
   if (iReq > 22 && m.overloadAt === null) m.overloadAt = S.t;
   if (m.overloadAt !== null && sm.state === BMS_STATES.SAFE_STOP && m.safeStopAt === null) {
@@ -502,6 +539,12 @@ function drawScene() {
     predicted: predictedTrajectory(),
     yieldActive: Boolean(S.lastControl?.yieldActive),
     editor: S.editor,
+    demoMode: S.demoMode,
+    simTime: S.t,
+    speedMultiplier: S.speedMultiplier,
+    callout: S.callout && S.t - S.callout.at < 3
+      ? { text: S.callout.text, color: S.callout.color, age: S.t - S.callout.at }
+      : null,
   });
   drawCharts();
 }
@@ -529,6 +572,14 @@ function updateDom(nowMs) {
   $('kpiTrack').textContent = `${(S.lastControl?.trackingErrorM ?? 0).toFixed(2)} m`;
   $('kpiDerate').textContent = (S.lastSm?.derateFactor ?? 1).toFixed(2);
   $('fpsReadout').textContent = `${fpsEma.toFixed(0)} FPS render / 50 Hz physics`;
+  if (S.editor.enabled) {
+    const cal = renderer.calibration();
+    if (cal) {
+      $('calibrationReadout').textContent =
+        `Scale: ${cal.metersPerPixel.toFixed(3)} m/px · ${cal.pxPerMeter.toFixed(1)} px/m · ` +
+        `3.6 m lane = ${cal.laneWidthPx.toFixed(0)} px · world ${cal.worldWidthM}x${cal.worldHeightM} m`;
+    }
+  }
   updateScorecard();
 }
 
@@ -593,6 +644,12 @@ function currentScenarioJson() {
       id: o.id, speedMps: o.speedMps, startDistanceM: o.startDistanceM ?? 0,
       radiusM: o.radiusM ?? 1.6, waypoints: S.obstaclePaths[i],
     })),
+    calibration: {
+      worldWidthM: S.scenarioData.world.widthM,
+      worldHeightM: S.scenarioData.world.heightM,
+      laneWidthReferenceM: 3.6,
+      note: 'World size set from the map scale bar; waypoints are metres.',
+    },
     environment: {
       gradePct: Number($('gradeSlider').value),
       auxLoadA: Number($('auxSlider').value),
@@ -629,8 +686,30 @@ function bindUi() {
     $('btnPlayPause').textContent = S.running ? 'Pause' : 'Play';
   });
   $('btnReset').addEventListener('click', () => resetSim('Simulation reset.'));
-  $('scenarioSelect').addEventListener('change', (e) => {
+  $('scenarioSelect').addEventListener('change', async (e) => {
     S.scenario = e.target.value;
+    if (S.scenario === 'uwindsor') {
+      try {
+        const res = await fetch('./data/uwindsor_loop.json');
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        S.scenarioData = await res.json();
+        S.egoPath = S.scenarioData.ego.waypoints.map((pt) => ({ ...pt }));
+        S.obstaclePaths = S.scenarioData.obstacles.map((o) => o.waypoints.map((pt) => ({ ...pt })));
+        renderer.world = S.scenarioData.world;
+        applyScenarioPreset('free');
+        resetSim('UWindsor loop template loaded. Drop your campus map.png, set world W/H from the scale bar, then trace the real centrelines in the Waypoint Editor.');
+        return;
+      } catch {
+        setStatus('Could not load data/uwindsor_loop.json; keeping the current scenario.');
+        return;
+      }
+    }
+    if (S.defaultData && S.scenarioData !== S.defaultData) {
+      S.scenarioData = S.defaultData;
+      S.egoPath = S.scenarioData.ego.waypoints.map((pt) => ({ ...pt }));
+      S.obstaclePaths = S.scenarioData.obstacles.map((o) => o.waypoints.map((pt) => ({ ...pt })));
+      renderer.world = S.scenarioData.world;
+    }
     applyScenarioPreset(S.scenario);
     resetSim(`Scenario loaded: ${e.target.selectedOptions[0].text}.`);
   });
@@ -667,6 +746,32 @@ function bindUi() {
     $('btnChartToggle').textContent = S.chart4Mode === 'track'
       ? 'Chart 4: Tracking / Lat Accel (click for Temp / SoC)'
       : 'Chart 4: Temp / SoC (click for Tracking / Lat Accel)';
+  });
+
+  $('btnDemoMode').addEventListener('click', () => {
+    S.demoMode = !S.demoMode;
+    document.body.classList.toggle('demo-mode', S.demoMode);
+    $('btnDemoMode').setAttribute('aria-pressed', String(S.demoMode));
+    setStatus(S.demoMode
+      ? 'Demo / Record Mode on: debug chrome hidden, compact legend + clock on the map.'
+      : 'Demo / Record Mode off.');
+  });
+  $('btnApplyCalibration').addEventListener('click', () => {
+    const newW = clamp(Number($('worldWidthInput').value) || 0, 20, 2000);
+    const newH = clamp(Number($('worldHeightInput').value) || 0, 20, 2000);
+    const old = S.scenarioData.world;
+    const sx = newW / old.widthM;
+    const sy = newH / old.heightM;
+    const scalePts = (pts) => pts.forEach((pt) => { pt.x *= sx; pt.y *= sy; });
+    scalePts(S.egoPath);
+    S.obstaclePaths.forEach(scalePts);
+    S.ego.x *= sx;
+    S.ego.y *= sy;
+    S.scenarioData.world = { widthM: newW, heightM: newH };
+    renderer.world = S.scenarioData.world;
+    S.controller.setWaypoints(S.egoPath);
+    S.followers.forEach((f, i) => f.setWaypoints(S.obstaclePaths[i]));
+    setStatus(`Calibration applied: world is now ${newW} x ${newH} m; waypoints rescaled so speeds and yield distances stay real.`);
   });
 
   // Map image upload + drag/drop.
@@ -772,6 +877,7 @@ async function boot() {
     // file:// or offline: embedded fallback scenario is used.
   }
   tryLoadBundledMap();
+  S.defaultData = S.scenarioData;
   renderer.world = S.scenarioData.world;
   S.egoPath = S.scenarioData.ego.waypoints.map((p) => ({ ...p }));
   S.obstaclePaths = S.scenarioData.obstacles.map((o) => o.waypoints.map((p) => ({ ...p })));

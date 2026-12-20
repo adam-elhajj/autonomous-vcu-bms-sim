@@ -213,6 +213,38 @@ tracking, and yield-zone stopping/restart.
    whose footprint is roughly that size, or edit the world size to match
    your image's real-world extent for correct speeds.
 
+## Visual Proof Pack
+
+Three steps turn the simulation into scroll-stopping proof. Nothing here
+changes the physics, the VCU/BMS state machine, or the tests; it only
+dresses the same verified behaviour in a real map and clean recordings.
+
+1. **Real-map scenario.** Drop a labels-off, top-down satellite screenshot
+   (Google Maps satellite view, labels hidden) of the UWindsor CEI / campus
+   roads or a local intersection as `map.png` next to `index.html`; it
+   auto-loads on refresh. Select **UWindsor Loop (map.png template)**, open
+   the **Waypoint Editor**, and set **World W/H (m)** from the Google Maps
+   scale bar, then **Apply calibration**. Check the scale readout
+   (metres-per-pixel, px/m, and the 3.6 m lane reference in pixels) against
+   a real lane before tracing, so clicked waypoints produce realistic
+   speeds, lateral-G, and yield distances instead of arbitrary pixels.
+   Trace the ego route and both cross-traffic paths, then **Export Scenario
+   JSON** and save it as `data/scenario_custom.json`.
+2. **Demo clip.** Turn on **Demo / Record Mode** (debug chrome hidden,
+   compact Ego / Obstacle / Planned Path / Yield Zone legend, clean `1x`
+   clock, event callout tags such as `YIELD ~14s`, `WATCHDOG TRIP 520ms`,
+   and `CELL FAULT LATCHED`). Record 15-20 s at 60 FPS with
+   `Win + Shift + R` or OBS showing a live yield plus a watchdog or
+   fault-latch run. Save `assets/demo.mp4`, then make a lightweight
+   `assets/demo.gif` so the repo stays fast, for example:
+   `ffmpeg -i assets/demo.mp4 -vf "fps=15,scale=960:-1:flags=lanczos" assets/demo.gif`
+   (keep the GIF under ~5 MB; trim or drop fps/scale if it grows).
+3. **Stills gallery.** Capture 2-3 side-by-side stills: nominal cruise,
+   watchdog `SAFE_STOP`, and `FAULT_LATCHED`, each with the oscilloscopes
+   visible. Save them under `assets/` (for example `assets/still-cruise.png`,
+   `assets/still-watchdog.png`, `assets/still-fault.png`) and embed them in
+   this README under the live-demo link.
+
 ## Record a demo clip / GIF for this README
 
 1. Run the app locally or on GitHub Pages, full-screen the browser, and

@@ -14,6 +14,9 @@ telemetry*.json
 scenario-export*.json
 *.gif
 *.mp4
+!assets/demo.gif
+!assets/demo.mp4
+!assets/still-*.png
 *.webm
 
 # Custom satellite map: keep the repo light; add map.png locally.
