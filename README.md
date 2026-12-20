@@ -27,7 +27,7 @@ modules: it runs offline and deploys to GitHub Pages as-is.
 git clone https://github.com/adam-elhajj/autonomous-vcu-bms-sim.git
 cd autonomous-vcu-bms-sim
 python3 -m http.server 8000        # open http://localhost:8000
-node tests/verify_logic.js         # 54 checks, exit 0 = pass
+node tests/verify_logic.js         # 56 checks, exit 0 = pass
 ```
 
 ## What you see
@@ -140,7 +140,8 @@ signal sits on a threshold.
 - Curve speed limited by lateral acceleration: `v ≤ sqrt(a_max/|κ|)`.
 - Yield zone: the ego path ahead is sampled up to 16 m; an obstacle
   inside the corridor sets a braking-profile speed limit
-  `v = sqrt(2·a·gap)`, stopping 3.4 m before the conflict point.
+  `v = sqrt(2·a·gap)`, stopping 6.2 m centre-to-centre before the
+  conflict point (the vehicle is 4.4 m long, leaving ~1.8 m clear).
   Sampling the future path (not just the forward axis) is what makes the
   ego yield to cross traffic at intersections.
 - Cross-track tracking error reported every tick.
@@ -193,7 +194,7 @@ build step, no dependencies to install.
 node tests/verify_logic.js
 ```
 
-54 checks, exit code 0 on success. Coverage: voltage sag and RC rebound
+56 checks, exit code 0 on success. Coverage: voltage sag and RC rebound
 under load bursts, regen charging, thermal rise, current clamping,
 SAFE_STOP override within 50 ms on overload, voltage/thermal derate and
 hysteresis, watchdog trip between 500–550 ms (measured 520 ms),
@@ -322,7 +323,7 @@ autonomous-vcu-bms-sim/
 │   └── uwindsor_loop.json      # campus map.png tracing template
 ├── assets/                     # demo.mp4 / demo.gif / stills (Visual Proof Pack)
 ├── tests/
-│   └── verify_logic.js         # Node regression tests (54 checks)
+│   └── verify_logic.js         # Node regression tests (56 checks)
 ├── package.json                # type: module; npm test / npm start
 ├── LICENSE                     # MIT
 └── .gitignore
@@ -361,11 +362,11 @@ autonomous-vcu-bms-sim/
 ## Reproducibility / verification
 
 ```bash
-node tests/verify_logic.js     # expect: 54 passed, 0 failed, exit 0
+node tests/verify_logic.js     # expect: 56 passed, 0 failed, exit 0
 python3 -m http.server 8000    # then open http://localhost:8000
 ```
 
-- **Headless logic checks** (the 54 Node tests) import the exact ES
+- **Headless logic checks** (the 56 Node tests) import the exact ES
   modules shipped to GitHub Pages and cover the battery ECM, state
   machine, controller, and safety-integrity regressions deterministically.
 - **Scripted scenario assertions** run live in the browser scorecard

@@ -101,9 +101,10 @@ export const DEFAULT_CONTROLLER_PARAMS = Object.freeze({
   lookaheadMinM: 2.6,
   lookaheadMaxM: 8.0,
   yieldCorridorHalfWidthM: 3.1, // obstacle this close to future path = conflict
-  yieldHorizonM: 16,            // how far ahead to scan for conflicts
-  stopGapM: 3.4,                // stop this far before the conflict point
-  comfortableDecelMps2: 1.5,    // braking profile used for the yield ramp
+  yieldHorizonM: 24,            // how far ahead to scan for conflicts
+  stopGapM: 6.2,                // centre-to-centre stop gap: vehicle is
+                                // 4.4 m long, so this leaves ~1.8 m clear
+  comfortableDecelMps2: 1.2,    // braking profile used for the yield ramp
   maxSteerRateRadS: 1.4,        // steering slew limit (anti-oscillation)
 });
 
@@ -136,19 +137,60 @@ export class PurePursuitController {
    * what makes the vehicle yield to cross traffic at an intersection.
    */
   yieldGap(egoS, obstacles) {
+    return this.yieldScan(egoS, obstacles).gap;
+  }
+
+  /**
+   * Like yieldGap, but also reports the conflicting obstacle's speed and
+   * predicts moving obstacles forward: cross traffic that will reach the
+   * ego path at about the same time as the ego is a conflict now, not
+   * only once it physically enters the corridor (by then it is too late
+   * to stop clear of the intersection).
+   */
+  yieldScan(egoS, obstacles, egoSpeedMps = 0) {
     const p = this.params;
     let gap = Infinity;
+    let obstacleSpeedMps = 0;
+    const consider = (d, ob) => {
+      if (d < gap) {
+        gap = d;
+        obstacleSpeedMps = Number.isFinite(ob.speedMps) ? ob.speedMps : 0;
+      }
+    };
     for (const ob of obstacles) {
-      const radius = (ob.radius ?? 1.4) + p.yieldCorridorHalfWidthM - 1.4;
+      const moving = Number.isFinite(ob.speedMps) && ob.speedMps > 0.5;
+      const radius = Math.max((ob.radius ?? 1.4) + p.yieldCorridorHalfWidthM - 1.4, 2.4) +
+        (moving ? 1.7 : 0); // wider envelope for cross traffic
       for (let d = 0; d <= p.yieldHorizonM; d += 0.8) {
         const pt = this.path.pointAt(egoS + d);
-        if (Math.hypot(ob.x - pt.x, ob.y - pt.y) <= Math.max(radius, 2.4)) {
-          gap = Math.min(gap, d);
+        if (Math.hypot(ob.x - pt.x, ob.y - pt.y) <= radius) {
+          consider(d, ob);
           break;
         }
       }
+      // Predictive pass for moving obstacles with a known heading.
+      const obSpeed = Number.isFinite(ob.speedMps) ? ob.speedMps : 0;
+      if (obSpeed > 0.5 && Number.isFinite(ob.heading)) {
+        for (let ft = 0.4; ft <= 6.0; ft += 0.4) {
+          const fx = ob.x + Math.cos(ob.heading) * obSpeed * ft;
+          const fy = ob.y + Math.sin(ob.heading) * obSpeed * ft;
+          const near = this.path.nearest(fx, fy);
+          if (near.distance > radius) continue;
+          let ahead = near.s - egoS;
+          if (this.path.loop) {
+            ahead = ((ahead % this.path.length) + this.path.length) % this.path.length;
+          }
+          if (ahead < 0 || ahead > p.yieldHorizonM) continue;
+          const egoEtaS = ahead / Math.max(egoSpeedMps, 1.5);
+          const stoppedAtYield = egoSpeedMps < 0.3 && ahead <= p.stopGapM + 2;
+          if (Math.abs(egoEtaS - ft) <= 1.6 || stoppedAtYield) {
+            consider(ahead, ob);
+            break;
+          }
+        }
+      }
     }
-    return gap;
+    return { gap, obstacleSpeedMps };
   }
 
   /**
@@ -211,11 +253,14 @@ export class PurePursuitController {
       }
     }
 
-    const gap = this.yieldGap(near.s, obstacles);
+    const { gap, obstacleSpeedMps } = this.yieldScan(near.s, obstacles, speedMps);
     const yieldActive = Number.isFinite(gap);
     if (yieldActive) {
       const brakingGap = Math.max(gap - p.stopGapM, 0);
-      const yieldLimit = Math.sqrt(2 * p.comfortableDecelMps2 * brakingGap);
+      // sqrt profile plus a proportional cap so plant lag cannot carry
+      // the ego past the stop point into the obstacle's swept path.
+      const yieldLimit = Math.min(
+        Math.sqrt(2 * p.comfortableDecelMps2 * brakingGap), brakingGap * 0.8);
       if (yieldLimit < cmd) {
         cmd = yieldLimit;
         reason = gap <= p.stopGapM ? 'yield: holding for obstacle' : 'yield: braking for obstacle';

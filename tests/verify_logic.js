@@ -309,6 +309,34 @@ section('7. Safety integrity: frame clamp, invalid telemetry, contention');
     blocked.cmdVelRaw >= 0 && blocked.cmdVelRaw < 0.5,
     `cmd_vel_raw ${blocked.cmdVelRaw.toFixed(2)} m/s`);
 
+  // Stop separation: the vehicle is drawn 4.4 m long, so stopping with
+  // centres closer than that is a visual collision even if the logic
+  // "stopped". Simulate the approach plant and measure centre distance.
+  {
+    const ctrlStop = new PurePursuitController(
+      [{ x: 0, y: 0 }, { x: 80, y: 0 }, { x: 80, y: 30 }, { x: 0, y: 30 }]);
+    const egoStop = { x: 10, y: 0, heading: 0, speed: 4.2 };
+    const stoppedOb = [{ x: 44, y: 0, radius: 1.6, speedMps: 0 }];
+    let minCentre = Infinity;
+    for (let i = 0; i < 20 / DT; i++) {
+      const c = ctrlStop.step(egoStop, egoStop.speed, stoppedOb);
+      const accel = Math.min(1.0, Math.max(-2.4, (c.cmdVelRaw - egoStop.speed) * 0.9));
+      egoStop.speed = Math.max(0, egoStop.speed + accel * DT);
+      if (c.cmdVelRaw === 0 && egoStop.speed < 0.05) egoStop.speed = 0;
+      egoStop.heading += (egoStop.speed / 1.6) * Math.tan(c.steeringAngle) * DT;
+      egoStop.x += Math.cos(egoStop.heading) * egoStop.speed * DT;
+      egoStop.y += Math.sin(egoStop.heading) * egoStop.speed * DT;
+      minCentre = Math.min(minCentre, Math.hypot(egoStop.x - 44, egoStop.y));
+    }
+    check('ego stops clear of a stopped obstacle (no body overlap)',
+      minCentre > 5.5 && egoStop.speed === 0,
+      `min centre distance ${minCentre.toFixed(2)} m, vehicle length 4.4 m`);
+    const cross = ctrlStop.step({ x: 30, y: 0, heading: 0 }, 4.2,
+      [{ x: 44, y: -10, heading: Math.PI / 2, radius: 1.6, speedMps: 2.6 }]);
+    check('predictive yield sees cross traffic before it enters the corridor',
+      cross.yieldActive === true, `gap ${cross.yieldGapM.toFixed(1)} m`);
+  }
+
   // Simultaneous fault + watchdog: latch has precedence, both force zero
   // torque, watchdog recovery alone cannot clear the latch, and explicit
   // reset is refused while the raw fault input is still active.

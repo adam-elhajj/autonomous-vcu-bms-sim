@@ -300,8 +300,11 @@ function physicsStep() {
   const obstacles = S.followers.map((f, i) => ({
     x: f.pose.x, y: f.pose.y, heading: f.pose.heading,
     radius: S.scenarioData.obstacles[i].radiusM ?? 1.6,
+    speedMps: S.scenarioData.obstacles[i].speedMps,
   }));
-  if (S.injectedObstacle) obstacles.push({ ...S.injectedObstacle, radius: 1.6 });
+  if (S.injectedObstacle) {
+    obstacles.push({ ...S.injectedObstacle, radius: 1.6, speedMps: 0 });
+  }
 
   const control = S.controller.step(S.ego, S.ego.speed, obstacles);
   S.lastControl = control;
